@@ -7,7 +7,7 @@ type On = Parameters<typeof mock.clock>[0]
 const ID = '00000000-0000-4000-8000-000000000000'
 const FILE = `/home/test/.cache/claudbar/sessions/${ID}.json`
 
-const engine = (on: On) => {
+const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = []) => {
   const files = new Map<string, string>()
   mock.clock(on)
   on('env.get', () => ({ value: '/home/test' }))
@@ -20,7 +20,7 @@ const engine = (on: On) => {
   on('session.id', () => ({ value: ID }))
   on('session.cwd', () => ({ value: '/work/project' }))
   on('session.model', () => ({ value: 'claude-test' }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { percent: 5, window: 200000 }, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { percent: 5, window: 200000 }, rateLimits } }))
   on('agent.list', () => ({ value: [] }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -85,23 +85,42 @@ test('an API error shows as failed, and subagents are counted', async ($, on) =>
 })
 
 test('an idle session\'s old reading does not undo a newer one', async ($, on) => {
-  const { files } = engine(on)
   const path = '/home/test/.cache/claudbar/usage.json'
   const week = '2099-01-07T12:00:00.000Z'
   const limit = (percentUsed: number, resetsAt = week) => ({ kind: 'seven_day', percentUsed, resetsAt })
+  // This session's last response was hours ago.
+  const { files } = engine(on, [limit(6)])
   const saved = () => JSON.parse(files.get(path) ?? '{}').limits[0].percent
   const measure = (rateLimits: ReturnType<typeof limit>[]) =>
     $.session.measure({ changed: ['rateLimits'], rateLimits } as unknown as Parameters<typeof $.session.measure>[0])
   on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.start', () => ({ cwd: '/work/project' }))
+  // Another session already saved a newer reading.
+  files.set(path, JSON.stringify({ at: 0, limits: [{ kind: 'seven_day', percent: 9, resetsAt: week }] }))
 
-  await measure([limit(9)])
+  await $.session.start({ source: 'resume' } as unknown as Parameters<typeof $.session.start>[0])
   expect(saved()).toBe(9)
-  // Another session's last response was hours ago.
   await measure([limit(6)])
   expect(saved()).toBe(9)
+  // Its next response is the latest reading.
   await measure([limit(10)])
   expect(saved()).toBe(10)
+  // A limit reset by hand: usage drops in the same window.
+  await measure([limit(0)])
+  expect(saved()).toBe(0)
   // The window reset: usage starts over.
   await measure([limit(1, '2099-01-14T12:00:00.000Z')])
   expect(saved()).toBe(1)
+})
+
+test('a reading after a reset without a reset time replaces the old window', async ($, on) => {
+  const { files } = engine(on)
+  const path = '/home/test/.cache/claudbar/usage.json'
+  const measure = (rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[]) =>
+    $.session.measure({ changed: ['rateLimits'], rateLimits } as unknown as Parameters<typeof $.session.measure>[0])
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await measure([{ kind: 'seven_day', percentUsed: 60, resetsAt: '2099-01-07T12:00:00.000Z' }])
+  await measure([{ kind: 'seven_day', percentUsed: 0 }])
+  expect(JSON.parse(files.get(path) ?? '{}').limits).toEqual([{ kind: 'seven_day', percent: 0, resetsAt: null }])
 })

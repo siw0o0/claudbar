@@ -52,9 +52,10 @@ const cache = async ($: EngineInterface) => `${(await $.env.get('HOME')) ?? '/tm
 
 type Limit = { kind: string; percent: number; resetsAt: string | null }
 
-// Every session writes the one file, and an idle session only knows the reading of its own last
-// response. Within a window usage only grows, so a reading lower than the saved one for the same
-// window is an old one and is left out; a later reset means a new window, which starts over.
+// Every session writes the one file, and a session just started or reloaded only knows the reading
+// of its own last response, which may be hours old. Within a window usage only grows, so such a
+// reading lower than the saved one for the same window is left out; a later reset means a new
+// window, which starts over.
 const newer = (saved: Limit | undefined, read: Limit) => {
   if (!saved) return read
   const was = saved.resetsAt ? Date.parse(saved.resetsAt) : 0
@@ -63,9 +64,19 @@ const newer = (saved: Limit | undefined, read: Limit) => {
   return is > was ? read : saved
 }
 
+// The reading of each window this session last passed on; null until the first one (and again
+// after a module reload). A reading that differs from it came with a new response, so it is the
+// latest there is and replaces the saved one even when lower: a limit reset by hand drops the
+// usage without moving the window, or leaves the window without a reset time until it starts.
+let seen: Record<string, string> | null = null
+const key = (l: Limit) => `${l.percent}|${l.resetsAt}`
+
 const saveLimits = async ($: EngineInterface, limits: readonly SessionRateLimit[]) => {
+  const read = limits.map(l => ({ kind: l.kind, percent: l.percentUsed, resetsAt: l.resetsAt ?? null }))
+  const before = seen
+  seen = Object.fromEntries(read.map(l => [l.kind, key(l)]))
   // No reading yet (outside a subscription, or before the first response): keep the last file.
-  if (limits.length === 0) return
+  if (read.length === 0) return
 
   const path = `${await cache($)}/usage.json`
   try {
@@ -76,7 +87,7 @@ const saveLimits = async ($: EngineInterface, limits: readonly SessionRateLimit[
     } catch {
       // No earlier file: start from this reading.
     }
-    for (const l of limits) known[l.kind] = newer(known[l.kind], { kind: l.kind, percent: l.percentUsed, resetsAt: l.resetsAt ?? null })
+    for (const l of read) known[l.kind] = before && before[l.kind] !== key(l) ? l : newer(known[l.kind], l)
     // A window whose reset has passed starts over; drop it until a response reports it again.
     const now = await $.clock.now()
     const current = Object.values(known).filter(l => !l.resetsAt || Date.parse(l.resetsAt) > now)
