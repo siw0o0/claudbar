@@ -32,6 +32,10 @@
     <entry name="clearedAt" type="String">
       <default>0</default>
     </entry>
+    <!-- Questions read in the app without an answer (JSON: session id → ms since the epoch): they stop standing out. -->
+    <entry name="readAt" type="String">
+      <default>{}</default>
+    </entry>
     <!-- Fixed width of the bar on the panel, in grid units: it does not change with its content. -->
     <entry name="width" type="Int">
       <default>44</default>

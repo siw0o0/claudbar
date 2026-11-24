@@ -29,7 +29,14 @@ PlasmoidItem {
     // The mod rewrites a busy session's file every minute; one that went quiet lost its process
     // without an end event (a crash, a kill). Files from before the heartbeat have no such field.
     function isGone(s) { return s.state !== "idle" && s.beat !== undefined && now - s.beat > 180000; }
-    readonly property var alive: files.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s))
+    // A question at the end of a turn that was read in the app (see markRead) stops standing out:
+    // it shows as finished until the session does something again. Approvals and question
+    // dialogs keep waiting, since the session cannot go on without them.
+    readonly property var readAt: { try { return JSON.parse(Plasmoid.configuration.readAt); } catch (e) { return {}; } }
+    function isQuestion(s) { return s.state === "waiting" && !s.tool; }
+    function isRead(s) { return isQuestion(s) && (readAt[s.id] || 0) >= s.since; }
+    readonly property var marked: files.map(s => isRead(s) ? Object.assign({}, s, { state: "idle", read: true }) : s)
+    readonly property var alive: marked.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s))
     // Terminal sessions have no tray icon: working or waiting is enough for them.
     readonly property bool running: tray.registered || alive.some(s => s.state !== "idle" && now - (s.beat || s.at) < 600000)
     readonly property var order: ({ waiting: 0, failed: 1, working: 2, pending: 3, idle: 4 })
@@ -208,6 +215,47 @@ PlasmoidItem {
             if (source === root.fromPanel) root.fromPanel = "";
         }
     }
+    // Read without answering: while Claude's window is in front, the chat it shows is the session
+    // the app focused last (lastFocusedAt in its session files; only the newest few files are
+    // looked at). A question stays in view there for two checks in a row, so a glance while
+    // switching chats does not count. Runs only while such a question waits.
+    readonly property bool unread: files.some(s => isQuestion(s) && !isRead(s))
+    property string viewing: ""
+    readonly property string focusCommand: "for f in $(ls -t \"$HOME\"/.config/Claude/claude-code-sessions/*/*/local_*.json 2>/dev/null | head -5); do "
+        + "grep -oE '\"(cliSessionId|lastFocusedAt)\": *(\"[^\"]*\"|[0-9]+)' \"$f\" | tr '\\n' ' '; echo; done; true"
+    Timer {
+        interval: 2000; repeat: true
+        running: root.unread && root.running
+        onTriggered: {
+            if (root.claudeInFront()) focusReader.connectSource(root.focusCommand);
+            else root.viewing = "";
+        }
+    }
+    P5Support.DataSource {
+        id: focusReader
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            var best = null;
+            String(data["stdout"]).split("\n").forEach(line => {
+                var id = /"cliSessionId": *"([^"]*)"/.exec(line), at = /"lastFocusedAt": *([0-9]+)/.exec(line);
+                if (id && at && (!best || Number(at[1]) > best.at)) best = { id: id[1], at: Number(at[1]) };
+            });
+            var shown = best ? best.id : "";
+            if (shown && shown === root.viewing) root.markRead(shown);
+            root.viewing = shown;
+        }
+    }
+    function markRead(id) {
+        var s = files.find(f => f.id === id);
+        if (!s || !isQuestion(s) || isRead(s)) return;
+        var map = {};
+        // Only sessions still on the list are kept: the setting stays small.
+        files.forEach(f => { if (readAt[f.id] && f.state !== "ended") map[f.id] = readAt[f.id]; });
+        map[id] = Date.now();
+        Plasmoid.configuration.readAt = JSON.stringify(map);
+    }
+
     // A notification when a session starts waiting for the user or fails, unless Claude's window
     // is in front. The first read only records the states: nothing is new then.
     property var seen: null
@@ -304,6 +352,7 @@ PlasmoidItem {
         if (s.state === "pending") return T.tr("waiting for a task") + " · " + span(now - s.since)
             + (s.detail ? " · " + s.detail : "") + (s.tasks > 1 ? " +" + (s.tasks - 1) : "");
         if (s.state === "failed") return T.tr("failed") + " · " + ago(now - s.since);
+        if (s.read) return T.tr("question read") + " · " + ago(now - s.since);
         return T.tr("done") + " · " + ago(now - s.since);
     }
     // mcp__server__tool → tool

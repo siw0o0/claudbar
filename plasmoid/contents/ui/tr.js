@@ -25,6 +25,7 @@ var catalogs = {
         "Claude needs your approval": "Claude czeka na zgodę",
         "The turn ended with an error": "Tura zakończyła się błędem",
         "done": "gotowe",
+        "question read": "pytanie przeczytane",
         "now": "teraz",
         "%1 ago": "%1 temu",
         "Context": "Kontekst",
