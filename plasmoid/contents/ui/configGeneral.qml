@@ -9,6 +9,7 @@ KCM.SimpleKCM {
     property alias cfg_width: width.value
     property alias cfg_compact: compact.checked
     property alias cfg_claudeStyle: claudeStyle.checked
+    property alias cfg_tiles: tiles.checked
     property alias cfg_autoCompact: autoCompact.checked
     property alias cfg_showCost: showCost.checked
     property alias cfg_notify: notify.checked
@@ -45,6 +46,10 @@ KCM.SimpleKCM {
             id: claudeStyle
             Kirigami.FormData.label: T.tr("Look")
             text: T.tr("Claude style: warm colours and a spark per session")
+        }
+        QQC2.CheckBox {
+            id: tiles
+            text: T.tr("Tiles: session, context, limits and cost as coloured tiles")
         }
     }
 }

@@ -108,6 +108,16 @@ PlasmoidItem {
     readonly property color warn: claude ? "#e8a33d" : "#e8913a"
     readonly property color alert: "#e05a4f"
     function level(p, base) { return p >= 95 ? alert : p >= 80 ? warn : base; }
+    // Tiles style: each part of the bar is its own coloured tile, in the colours of the Wydma
+    // desktop widget's Tiles theme (navy session, lavender context, plum and crimson limits, lime cost).
+    readonly property bool tiles: Plasmoid.configuration.tiles
+    readonly property var pills: ({
+        session: { bg: "#141a3c", hover: "#222a55", ink: "#f6eedc", dim: "#aab1d2", accent: "#f1e2b8", light: false },
+        context: { bg: "#dad1fb", ink: "#21184f", dim: "#574b8c", accent: "#33269a", light: true },
+        five_hour: { bg: "#4a1352", ink: "#ffffff", dim: "#e2b8e0", accent: "#f59bc6", light: false },
+        seven_day: { bg: "#b51e50", ink: "#ffffff", dim: "#f8c6d2", accent: "#ffd99c", light: false },
+        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true }
+    })
 
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
@@ -374,33 +384,55 @@ PlasmoidItem {
     component Dim: Label { opacity: 0.65 }
     // The bar on the panel: in the Claude style it has its own warm dark background, so its text
     // colours are fixed instead of following the Plasma theme.
-    readonly property color ink: claude ? "#f0eee6" : Kirigami.Theme.textColor
-    component PanelLabel: Label { color: root.ink }
-    component PanelDim: Label { color: root.claude ? "#a39e93" : Kirigami.Theme.textColor; opacity: root.claude ? 1 : 0.65 }
-    component Divider: Rectangle { width: 1; Layout.preferredHeight: 18; color: root.claude ? "#4a4740" : Kirigami.Theme.textColor; opacity: root.claude ? 1 : 0.18 }
-    component Meter: RowLayout {
+    readonly property color ink: tiles ? pills.session.ink : claude ? "#f0eee6" : Kirigami.Theme.textColor
+    readonly property color dim: tiles ? pills.session.dim : claude ? "#a39e93" : Kirigami.Theme.textColor
+    // Tiles use the normal font size: the small one is hard to read from a distance.
+    component PanelLabel: Label { color: root.ink; font.pointSize: root.tiles ? Kirigami.Theme.defaultFont.pointSize : Kirigami.Theme.smallFont.pointSize }
+    component PanelDim: Label { color: root.dim; opacity: root.claude || root.tiles ? 1 : 0.65; font.pointSize: root.tiles ? Kirigami.Theme.defaultFont.pointSize : Kirigami.Theme.smallFont.pointSize }
+    component Divider: Rectangle { visible: !root.tiles; width: 1; Layout.preferredHeight: 18; color: root.claude ? "#4a4740" : Kirigami.Theme.textColor; opacity: root.claude ? 1 : 0.18 }
+    // A tile behind a part of the bar, inset from the panel's edges.
+    component Tile: Rectangle {
+        anchors.fill: parent; anchors.topMargin: 7; anchors.bottomMargin: 7
+        radius: 11
+    }
+    component Meter: Item {
+        id: meter
         property string name
         property real value: 0
         property string extra: ""
         property color tint: root.sky
-        spacing: Kirigami.Units.smallSpacing
-        PanelDim { text: parent.name }
-        Bar {
-            visible: !root.compactMode; Layout.preferredWidth: Kirigami.Units.gridUnit * 4
-            value: parent.value; color: root.level(parent.value, parent.tint)
-            track: root.claude ? "#3d3b36" : Qt.rgba(1, 1, 1, 0.14)
-        }
-        // In compact mode the percentage takes the bar's colour, so a high value still stands out;
-        // the Claude style always colours it.
-        PanelLabel {
-            text: Math.round(parent.value) + "%"; font.bold: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 1.6
-            color: root.claude ? root.level(parent.value, parent.tint)
-                : root.compactMode && parent.value >= 80 ? root.level(parent.value, Kirigami.Theme.textColor) : Kirigami.Theme.textColor
-        }
-        // Fixed width, so a reset time getting shorter does not move what follows.
-        PanelDim {
-            text: parent.extra; visible: text !== ""; Layout.preferredWidth: Kirigami.Units.gridUnit * 4; elide: Text.ElideRight
-            color: root.claude ? "#7d786d" : Kirigami.Theme.textColor
+        // Which tile colours it takes in the tiles style.
+        property string pill: "context"
+        readonly property var pc: root.pills[pill] || root.pills.context
+        readonly property color hot: pc.light ? "#b45f00" : "#ffd27a"
+        implicitWidth: inner.implicitWidth + (root.tiles ? 26 : 0)
+        implicitHeight: inner.implicitHeight
+        Layout.fillHeight: root.tiles
+        Tile { visible: root.tiles; color: meter.pc.bg }
+        RowLayout {
+            id: inner
+            anchors.centerIn: parent
+            spacing: Kirigami.Units.smallSpacing
+            PanelDim { text: meter.name; color: root.tiles ? meter.pc.dim : root.dim }
+            Bar {
+                visible: !root.compactMode; Layout.preferredWidth: Kirigami.Units.gridUnit * 4
+                value: meter.value
+                color: root.tiles ? (meter.value >= 80 ? meter.hot : meter.pc.accent) : root.level(meter.value, meter.tint)
+                track: root.tiles ? Qt.rgba(meter.pc.ink.r, meter.pc.ink.g, meter.pc.ink.b, 0.2) : root.claude ? "#3d3b36" : Qt.rgba(1, 1, 1, 0.14)
+            }
+            // In compact mode the percentage takes the bar's colour, so a high value still stands out;
+            // the Claude style always colours it.
+            PanelLabel {
+                text: Math.round(meter.value) + "%"; font.bold: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 1.6
+                color: root.tiles ? (meter.value >= 80 ? meter.hot : meter.pc.ink)
+                    : root.claude ? root.level(meter.value, meter.tint)
+                    : root.compactMode && meter.value >= 80 ? root.level(meter.value, Kirigami.Theme.textColor) : Kirigami.Theme.textColor
+            }
+            // Fixed width, so a reset time getting shorter does not move what follows.
+            PanelDim {
+                text: meter.extra; visible: text !== ""; Layout.preferredWidth: Kirigami.Units.gridUnit * (root.tiles ? 4.6 : 4); elide: Text.ElideRight
+                color: root.tiles ? meter.pc.dim : root.claude ? "#7d786d" : Kirigami.Theme.textColor
+            }
         }
     }
 
@@ -423,7 +455,20 @@ PlasmoidItem {
         onClicked: root.activate()
         Binding { target: root; property: "minBar"; value: gauges.implicitWidth + marks.implicitWidth + Kirigami.Units.gridUnit * 11 + compact.pad * 2 + Kirigami.Units.largeSpacing }
 
+        // Tiles: the session part is a navy tile; the meters draw their own.
         Rectangle {
+            visible: root.tiles && root.running
+            x: row.x + sessionPart.x - 12
+            width: sessionPart.width + 24
+            anchors.top: parent.top; anchors.bottom: parent.bottom
+            anchors.topMargin: 7; anchors.bottomMargin: 7
+            radius: 11
+            color: compact.containsMouse ? root.pills.session.hover : root.pills.session.bg
+            border.width: root.lead && root.lead.state === "waiting" ? 2 : 0
+            border.color: root.warn
+        }
+        Rectangle {
+            visible: !root.tiles
             anchors.fill: parent
             anchors.topMargin: 6; anchors.bottomMargin: 6
             radius: root.claude ? 10 : 8
@@ -437,13 +482,14 @@ PlasmoidItem {
         RowLayout {
             id: row
             anchors.fill: parent
-            anchors.leftMargin: compact.pad; anchors.rightMargin: compact.pad
-            spacing: Kirigami.Units.largeSpacing
+            anchors.leftMargin: compact.pad + (root.tiles ? 6 : 0); anchors.rightMargin: root.tiles ? 2 : compact.pad
+            spacing: root.tiles ? 30 : Kirigami.Units.largeSpacing
             visible: root.running
             clip: true
 
             // The session part takes what is left and shortens its text; the meters keep their place on the right.
             RowLayout {
+                id: sessionPart
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: Kirigami.Units.smallSpacing
@@ -504,33 +550,44 @@ PlasmoidItem {
                     Layout.minimumWidth: 0
                     elide: Text.ElideRight
                     text: root.lead ? root.stateText(root.lead) : T.tr("no session")
-                    color: root.lead && root.lead.state === "waiting" ? root.warn : root.lead && root.lead.state === "failed" ? root.alert : root.claude ? "#a39e93" : Kirigami.Theme.textColor
-                    opacity: root.lead && (root.lead.state === "waiting" || root.lead.state === "failed") || root.claude ? 1 : 0.65
+                    color: root.lead && root.lead.state === "waiting" ? root.warn : root.lead && root.lead.state === "failed" ? root.alert : root.dim
+                    opacity: root.lead && (root.lead.state === "waiting" || root.lead.state === "failed") || root.claude || root.tiles ? 1 : 0.65
                 }
             }
             // Meters keep their natural width; the bar is never narrower than they need.
             RowLayout {
                 id: gauges
-                spacing: Kirigami.Units.largeSpacing
+                Layout.fillHeight: root.tiles
+                spacing: root.tiles ? 6 : Kirigami.Units.largeSpacing
                 Divider { opacity: !!root.lead && root.lead.context !== null ? 0.18 : 0 }
-                Meter { opacity: !!root.lead && root.lead.context !== null ? 1 : 0; name: T.tr("Context"); value: root.lead ? root.lead.context || 0 : 0; tint: root.dusk }
+                Meter { opacity: !!root.lead && root.lead.context !== null ? 1 : 0; name: T.tr("Context"); value: root.lead ? root.lead.context || 0 : 0; tint: root.dusk; pill: "context" }
                 Repeater {
                     model: root.limits.length
                     delegate: RowLayout {
                         required property int index
                         readonly property var item: root.limits[index] || ({})
-                        spacing: Kirigami.Units.largeSpacing
+                        Layout.fillHeight: root.tiles
+                        spacing: root.tiles ? 6 : Kirigami.Units.largeSpacing
                         Divider {}
-                        Meter { name: root.limitName(item.kind || ""); value: item.percent || 0; extra: root.resetIn(item); tint: item.kind === "seven_day" ? root.sage : root.sky }
+                        Meter { name: root.limitName(item.kind || ""); value: item.percent || 0; extra: root.resetIn(item); tint: item.kind === "seven_day" ? root.sage : root.sky; pill: item.kind === "seven_day" ? "seven_day" : "five_hour" }
                     }
                 }
                 // Cost is priced as on the API; the panel shows the current session, the popup the total.
-                Divider { visible: root.showCost; opacity: !!root.lead && root.lead.cost > 0 ? 0.18 : 0 }
-                PanelLabel {
+                Divider { visible: root.showCost && !root.tiles; opacity: !!root.lead && root.lead.cost > 0 ? 0.18 : 0 }
+                Item {
                     visible: root.showCost
-                    opacity: !!root.lead && root.lead.cost > 0 ? 1 : 0; text: root.lead ? root.usd(root.lead.cost || 0) : ""; font.bold: true
-                    color: root.claude ? root.sage : Kirigami.Theme.textColor
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 3.2; horizontalAlignment: Text.AlignRight
+                    opacity: !!root.lead && root.lead.cost > 0 ? 1 : 0
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * (root.tiles ? 4 : 3.2)
+                    implicitHeight: costText.implicitHeight
+                    Tile { visible: root.tiles; color: root.pills.cost.bg }
+                    PanelLabel {
+                        id: costText
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: root.tiles ? (parent.width - width) / 2 : parent.width - width
+                        text: root.lead ? root.usd(root.lead.cost || 0) : ""; font.bold: true
+                        color: root.tiles ? root.pills.cost.ink : root.claude ? root.sage : Kirigami.Theme.textColor
+                    }
                 }
             }
         }

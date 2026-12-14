@@ -38,7 +38,8 @@ var catalogs = {
         "Hide finished sessions; those still going stay": "Ukrywa zakończone sesje; trwające zostają",
         "Compact": "Kompaktowy",
         "Look": "Wygląd",
-        "Claude style: warm colours and a spark per session": "Styl Claude: ciepłe kolory i iskierka dla każdej sesji"
+        "Claude style: warm colours and a spark per session": "Styl Claude: ciepłe kolory i iskierka dla każdej sesji",
+        "Tiles: session, context, limits and cost as coloured tiles": "Kafle: sesja, kontekst, limity i koszt jako kolorowe kafelki"
     }
 };
 

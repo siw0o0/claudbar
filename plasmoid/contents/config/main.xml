@@ -12,6 +12,10 @@
     <entry name="compact" type="Bool">
       <default>false</default>
     </entry>
+    <!-- Tiles look: every part of the bar is its own coloured tile (session, context, limits, cost). -->
+    <entry name="tiles" type="Bool">
+      <default>false</default>
+    </entry>
     <!-- Claude look: warm dark bar, a spark per session, serif name, clay and kraft accents. -->
     <entry name="claudeStyle" type="Bool">
       <default>true</default>
