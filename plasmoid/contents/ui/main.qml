@@ -611,20 +611,22 @@ PlasmoidItem {
         Layout.maximumHeight: list.implicitHeight
         // The Claude style paints the popup like the bar, over the dialog's own padding, with
         // cream text whatever the Plasma theme.
-        Binding { target: popup.Kirigami.Theme; property: "textColor"; value: root.ink; when: root.claude }
+        Binding { target: popup.Kirigami.Theme; property: "textColor"; value: root.ink; when: root.claude || root.tiles }
         Rectangle {
             anchors.fill: parent
             anchors.margins: -Kirigami.Units.largeSpacing
-            visible: root.claude
-            color: "#2b2a27"
-            radius: Kirigami.Units.cornerRadius
+            visible: root.claude || root.tiles
+            color: root.tiles ? "#151412" : "#2b2a27"
+            radius: root.tiles ? 16 : Kirigami.Units.cornerRadius
         }
+        // Tiles: a bigger font for the list, the same one the bar uses.
+        readonly property real big: Kirigami.Theme.defaultFont.pointSize
 
         ColumnLayout {
             id: list
             // Pinned to the top at its own height, so spare room never stretches the rows apart.
             anchors { left: parent.left; right: parent.right; top: parent.top }
-            spacing: Kirigami.Units.smallSpacing
+            spacing: root.tiles ? 6 : Kirigami.Units.smallSpacing
 
             PlasmaComponents3.Label {
                 visible: root.listed.length === 0
@@ -640,14 +642,24 @@ PlasmoidItem {
                     readonly property bool current: !!root.lead && item.id === root.lead.id
                     readonly property real unit: Kirigami.Units.gridUnit
                     Layout.fillWidth: true
-                    Layout.preferredHeight: unit * 1.7
+                    Layout.preferredHeight: unit * (root.tiles ? 2.4 : 1.7)
                     readonly property bool pinned: root.picked !== "" && root.picked === item.id
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.openChat(item.id)
 
+                    // Tiles: every session is a navy tile; the current one lighter, a pinned one outlined.
                     Rectangle {
                         anchors.fill: parent
+                        visible: root.tiles
+                        radius: 12
+                        color: entry.current ? "#2b3670" : entry.containsMouse ? root.pills.session.hover : root.pills.session.bg
+                        border.width: entry.pinned ? 2 : 0
+                        border.color: root.pills.session.accent
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: !root.tiles
                         radius: Kirigami.Units.cornerRadius
                         color: root.claude ? root.sky : Kirigami.Theme.highlightColor
                         opacity: entry.current ? 0.22 : entry.containsMouse ? 0.1 : 0
@@ -658,11 +670,11 @@ PlasmoidItem {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Kirigami.Units.smallSpacing; anchors.rightMargin: 2
-                        spacing: Kirigami.Units.smallSpacing
-                        Dot { mode: entry.item.state || "idle"; spark: root.claude; size: root.claude ? 12 : 9 }
+                        anchors.leftMargin: root.tiles ? 12 : Kirigami.Units.smallSpacing; anchors.rightMargin: root.tiles ? 8 : 2
+                        spacing: root.tiles ? Kirigami.Units.largeSpacing : Kirigami.Units.smallSpacing
+                        Dot { mode: entry.item.state || "idle"; spark: root.claude || root.tiles; size: root.tiles ? 14 : root.claude ? 12 : 9 }
                         Item {
-                            Layout.preferredWidth: entry.unit * 5.5
+                            Layout.preferredWidth: entry.unit * (root.tiles ? 10 : 5.5)
                             Layout.fillHeight: true
                             PlasmaComponents3.Label {
                                 anchors.fill: parent
@@ -671,6 +683,7 @@ PlasmoidItem {
                                 text: root.fullNameOf(entry.item)
                                 font.bold: !root.claude
                                 font.family: root.claude ? "serif" : Kirigami.Theme.defaultFont.family
+                                font.pointSize: root.tiles ? popup.big * 1.15 : Kirigami.Theme.defaultFont.pointSize
                                 elide: Text.ElideRight
                             }
                             // Custom name: Enter saves, Esc cancels, an empty field goes back to the title.
@@ -689,31 +702,35 @@ PlasmoidItem {
                             Layout.fillWidth: true
                             text: entry.item.state ? root.stateText(entry.item) : ""
                             elide: Text.ElideRight
-                            font: Kirigami.Theme.smallFont
-                            color: entry.item.state === "waiting" ? root.warn : entry.item.state === "failed" ? root.alert : Kirigami.Theme.textColor
-                            opacity: entry.item.state === "waiting" || entry.item.state === "failed" ? 1 : 0.65
+                            font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
+                            color: entry.item.state === "waiting" ? root.warn : entry.item.state === "failed" ? root.alert : root.tiles ? root.pills.session.dim : Kirigami.Theme.textColor
+                            opacity: entry.item.state === "waiting" || entry.item.state === "failed" || root.tiles ? 1 : 0.65
                         }
                         Bar {
                             Layout.preferredWidth: entry.unit * 2.2
                             value: entry.item.context || 0
-                            color: root.level(entry.item.context || 0, root.dusk)
+                            color: root.tiles ? ((entry.item.context || 0) >= 80 ? "#ffd27a" : root.pills.context.bg) : root.level(entry.item.context || 0, root.dusk)
+                            track: root.tiles ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.14)
+                            implicitHeight: root.tiles ? 8 : 6
                             opacity: entry.item.context === null ? 0 : 1
                         }
                         PlasmaComponents3.Label {
                             Layout.preferredWidth: entry.unit * 1.8
                             horizontalAlignment: Text.AlignRight
                             text: entry.item.context === null || entry.item.context === undefined ? "" : entry.item.context + "%"
-                            font: Kirigami.Theme.smallFont
-                            color: root.claude ? root.level(entry.item.context || 0, root.dusk) : Kirigami.Theme.textColor
+                            font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
+                            font.bold: root.tiles
+                            color: root.tiles ? root.pills.context.bg : root.claude ? root.level(entry.item.context || 0, root.dusk) : Kirigami.Theme.textColor
                         }
                         PlasmaComponents3.Label {
                             visible: root.showCost
-                            Layout.preferredWidth: entry.unit * 2.6
+                            Layout.preferredWidth: entry.unit * (root.tiles ? 3.4 : 2.6)
                             horizontalAlignment: Text.AlignRight
                             text: entry.item.cost ? root.usd(entry.item.cost) : ""
-                            font: Kirigami.Theme.smallFont
-                            color: root.claude ? root.sage : Kirigami.Theme.textColor
-                            opacity: root.claude ? 1 : 0.8
+                            font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
+                            font.bold: root.tiles
+                            color: root.tiles ? root.pills.cost.bg : root.claude ? root.sage : Kirigami.Theme.textColor
+                            opacity: root.claude || root.tiles ? 1 : 0.8
                         }
                         // Buttons stay in the layout and only fade in, so the row keeps its width.
                         PlasmaComponents3.ToolButton {
@@ -741,9 +758,68 @@ PlasmoidItem {
                 }
             }
 
-            Kirigami.Separator { Layout.fillWidth: true; Layout.topMargin: Kirigami.Units.smallSpacing; visible: root.limits.length > 0 }
+            // Tiles: the limits as two big tiles, 5 hours in plum and the week in crimson, each bar with
+            // a mark for how much of the window has passed.
+            GridLayout {
+                visible: root.tiles && root.limits.length > 0
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                columns: 2
+                columnSpacing: 6
+                rowSpacing: 6
+                Repeater {
+                    model: root.tiles ? root.limits.slice().sort((a, b) => (a.kind === "five_hour" ? 0 : 1) - (b.kind === "five_hour" ? 0 : 1)) : []
+                    delegate: Rectangle {
+                        id: limitTile
+                        required property var modelData
+                        readonly property var pc: root.pills[modelData.kind === "seven_day" ? "seven_day" : "five_hour"]
+                        readonly property real windowMs: modelData.kind === "five_hour" ? 5 * 3600000 : 7 * 86400000
+                        readonly property real elapsed: modelData.resetsAt ? Math.max(0, Math.min(100, 100 * (1 - (Date.parse(modelData.resetsAt) - root.now) / windowMs))) : -1
+                        readonly property real pct: modelData.percent || 0
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        implicitHeight: tileCol.implicitHeight + 24
+                        radius: 14
+                        color: pc.bg
+                        ColumnLayout {
+                            id: tileCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 2
+                            RowLayout {
+                                Layout.fillWidth: true
+                                PlasmaComponents3.Label { text: root.limitName(limitTile.modelData.kind || ""); color: limitTile.pc.dim; font.pointSize: popup.big }
+                                Item { Layout.fillWidth: true }
+                                PlasmaComponents3.Label { text: root.resetIn(limitTile.modelData); color: limitTile.pc.dim; font.pointSize: popup.big }
+                            }
+                            PlasmaComponents3.Label {
+                                text: Math.round(limitTile.pct) + "%"
+                                color: limitTile.pct >= 80 ? "#ffd27a" : limitTile.pc.ink
+                                font.pointSize: popup.big * 2.1; font.bold: true
+                            }
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: 14
+                                Bar {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width; height: 8
+                                    value: limitTile.pct
+                                    color: limitTile.pct >= 80 ? "#ffd27a" : limitTile.pc.accent
+                                    track: Qt.rgba(1, 1, 1, 0.2)
+                                }
+                                Rectangle {
+                                    visible: limitTile.elapsed >= 0
+                                    x: Math.max(0, Math.min(parent.width - 2, parent.width * limitTile.elapsed / 100 - 1))
+                                    width: 2; height: parent.height; radius: 1
+                                    color: limitTile.pc.ink
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Kirigami.Separator { Layout.fillWidth: true; Layout.topMargin: Kirigami.Units.smallSpacing; visible: !root.tiles && root.limits.length > 0 }
             Repeater {
-                model: root.limits.length
+                model: root.tiles ? 0 : root.limits.length
                 delegate: RowLayout {
                     required property int index
                     readonly property var item: root.limits[index] || ({})
@@ -767,7 +843,7 @@ PlasmoidItem {
                 icon.name: "edit-clear-history"
                 icon.width: Kirigami.Units.iconSizes.small; icon.height: Kirigami.Units.iconSizes.small
                 text: T.tr("Clear")
-                font: Kirigami.Theme.smallFont
+                font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
                 opacity: hovered ? 1 : 0.7
                 onClicked: root.clear()
                 PlasmaComponents3.ToolTip { text: T.tr("Hide finished sessions; those still going stay") }
