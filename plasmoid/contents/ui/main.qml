@@ -392,8 +392,8 @@ PlasmoidItem {
     component Divider: Rectangle { visible: !root.tiles; width: 1; Layout.preferredHeight: 18; color: root.claude ? "#4a4740" : Kirigami.Theme.textColor; opacity: root.claude ? 1 : 0.18 }
     // A tile behind a part of the bar, inset from the panel's edges.
     component Tile: Rectangle {
-        anchors.fill: parent; anchors.topMargin: 7; anchors.bottomMargin: 7
-        radius: 11
+        anchors.fill: parent; anchors.topMargin: 6; anchors.bottomMargin: 6
+        radius: 12
     }
     component Meter: Item {
         id: meter
@@ -461,8 +461,8 @@ PlasmoidItem {
             x: row.x + sessionPart.x - 12
             width: sessionPart.width + 24
             anchors.top: parent.top; anchors.bottom: parent.bottom
-            anchors.topMargin: 7; anchors.bottomMargin: 7
-            radius: 11
+            anchors.topMargin: 6; anchors.bottomMargin: 6
+            radius: 12
             color: compact.containsMouse ? root.pills.session.hover : root.pills.session.bg
             border.width: root.lead && root.lead.state === "waiting" ? 2 : 0
             border.color: root.warn
@@ -536,20 +536,23 @@ PlasmoidItem {
                     Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth
                     opacity: 0.7
                 }
+                // Tiles: the tile is mostly the chat's whole title; the state is one short word after it.
                 PanelLabel {
-                    text: root.lead ? root.nameOf(root.lead) : "Claude"
+                    text: root.lead ? (root.tiles ? root.fullNameOf(root.lead) : root.nameOf(root.lead)) : "Claude"
                     font.bold: !root.claude
                     font.family: root.claude ? "serif" : Kirigami.Theme.smallFont.family
-                    font.pointSize: root.claude ? Kirigami.Theme.defaultFont.pointSize * 1.05 : Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: root.tiles ? Kirigami.Theme.defaultFont.pointSize * 1.15
+                        : root.claude ? Kirigami.Theme.defaultFont.pointSize * 1.05 : Kirigami.Theme.smallFont.pointSize
                     elide: Text.ElideRight
-                    Layout.maximumWidth: Kirigami.Units.gridUnit * 8
+                    Layout.fillWidth: root.tiles
+                    Layout.maximumWidth: root.tiles ? Number.POSITIVE_INFINITY : Kirigami.Units.gridUnit * 8
                     Layout.minimumWidth: Math.min(implicitWidth, Kirigami.Units.gridUnit * 4)
                 }
                 PanelDim {
-                    Layout.fillWidth: true
+                    Layout.fillWidth: !root.tiles
                     Layout.minimumWidth: 0
                     elide: Text.ElideRight
-                    text: root.lead ? root.stateText(root.lead) : T.tr("no session")
+                    text: root.lead ? (root.tiles ? root.stateText(root.lead).split(" · ")[0] : root.stateText(root.lead)) : T.tr("no session")
                     color: root.lead && root.lead.state === "waiting" ? root.warn : root.lead && root.lead.state === "failed" ? root.alert : root.dim
                     opacity: root.lead && (root.lead.state === "waiting" || root.lead.state === "failed") || root.claude || root.tiles ? 1 : 0.65
                 }
