@@ -89,6 +89,9 @@ PlasmoidItem {
     readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
     readonly property var lastVoice: files.filter(s => s.project === voiceName && (s.title || s.cost) && now - s.at < 10800000)
         .reduce((best, s) => !best || s.at > best.at ? s : best, null)
+    // The latest three voice conversations (session files are kept for a week), for the clock's list.
+    readonly property var recentVoices: files.filter(s => s.project === voiceName && (s.title || s.cost))
+        .sort((a, b) => b.at - a.at).slice(0, 3)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
     // The call runs in the background, in a window of its own: once it has started, Claude windows
     // that were not there before the click are minimized and the window in front before it comes
@@ -606,8 +609,71 @@ PlasmoidItem {
                     visible: mic.two
                     width: mic.side - 1
                     icon: "view-history-symbolic"
-                    tip: mic.two ? T.tr("Back to the last voice conversation") + ":\n" + root.fullNameOf(root.lastVoice) : ""
-                    onClicked: if (mic.two) root.resumeVoice(root.lastVoice.id)
+                    tip: T.tr("Recent voice conversations")
+                    onClicked: history.visible = !history.visible
+                }
+            }
+
+            // The clock's list: the last three voice conversations; a click goes back to one with a call.
+            PlasmaCore.Dialog {
+                id: history
+                visualParent: mic
+                location: Plasmoid.location
+                type: PlasmaCore.Dialog.PopupMenu
+                hideOnWindowDeactivate: true
+                backgroundHints: PlasmaCore.Dialog.NoBackground
+                onVisibleChanged: if (visible) requestActivate()
+                mainItem: Rectangle {
+                    width: Kirigami.Units.gridUnit * 20
+                    height: historyColumn.implicitHeight + 12
+                    radius: 14
+                    color: "#1f1d1a"
+                    border.width: 1
+                    border.color: "#3a3631"
+                    Column {
+                        id: historyColumn
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
+                        spacing: 2
+                        Repeater {
+                            model: root.recentVoices.length
+                            delegate: MouseArea {
+                                id: pastCall
+                                required property int index
+                                readonly property var item: root.recentVoices[index] || ({})
+                                width: historyColumn.width
+                                height: Kirigami.Units.gridUnit * 2.4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: { history.visible = false; root.resumeVoice(item.id); }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 10
+                                    color: pastCall.containsMouse ? "#d97757" : "transparent"
+                                    opacity: pastCall.containsMouse ? 0.9 : 1
+                                }
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                    spacing: Kirigami.Units.smallSpacing
+                                    Kirigami.Icon {
+                                        source: "audio-input-microphone-symbolic"; isMask: true
+                                        color: pastCall.containsMouse ? "#fff6ee" : "#d97757"
+                                        Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth
+                                    }
+                                    PlasmaComponents3.Label {
+                                        Layout.fillWidth: true
+                                        text: root.fullNameOf(pastCall.item)
+                                        elide: Text.ElideRight
+                                        color: "#f6eedc"
+                                    }
+                                    PlasmaComponents3.Label {
+                                        text: root.ago(Date.now() - (pastCall.item.at || 0))
+                                        color: pastCall.containsMouse ? "#fff6ee" : "#a39e93"
+                                        font: Kirigami.Theme.smallFont
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
