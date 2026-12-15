@@ -136,7 +136,7 @@ PlasmoidItem {
     readonly property bool inCall: !!call && call.active && now - call.at < 30000
     // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
     P5Support.DataSource { id: follower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
-    function followCall() { follower.connectSource(py + " --follow --debug; true"); }
+    function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
     // The bar has room for the title's first words only; the list shows all of it.
@@ -565,13 +565,22 @@ PlasmoidItem {
             y: 6; height: side
             width: visible ? side * (two ? 2 : 1) : 0
             radius: root.tiles ? 12 : root.claude ? 10 : 8
-            color: root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
+            // During a call the tile turns red with a light ring that breathes: plainly switched on.
+            color: root.inCall ? "#c8372d" : root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
+            Behavior on color { ColorAnimation { duration: 250 } }
             // During a call the tile breathes, and a click hangs up.
-            SequentialAnimation on opacity {
-                running: root.inCall; loops: Animation.Infinite
-                alwaysRunToEnd: true
-                NumberAnimation { to: 0.6; duration: 900; easing.type: Easing.InOutSine }
-                NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+            Rectangle {
+                anchors.fill: parent
+                visible: root.inCall
+                radius: parent.radius
+                color: "transparent"
+                border.width: 2
+                border.color: "#fff6ee"
+                SequentialAnimation on opacity {
+                    running: root.inCall; loops: Animation.Infinite
+                    NumberAnimation { to: 0.3; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                }
             }
             Row {
                 VoiceHalf {
@@ -601,9 +610,9 @@ PlasmoidItem {
                 backgroundHints: PlasmaCore.Dialog.NoBackground
                 outputOnly: true
                 hideOnWindowDeactivate: false
-                visible: root.inCall && (bubbleText.text !== "" || bubbleState.text !== "")
+                visible: root.inCall
                 mainItem: Rectangle {
-                    width: Math.min(Kirigami.Units.gridUnit * 28, Math.max(bubbleText.implicitWidth, bubbleState.implicitWidth) + 32)
+                    width: Math.min(Kirigami.Units.gridUnit * 28, Math.max(bubbleYou.implicitWidth, bubbleClaude.implicitWidth, bubbleState.implicitWidth) + 32)
                     height: bubbleColumn.implicitHeight + 24
                     radius: 16
                     color: Qt.rgba(0.08, 0.075, 0.07, 0.72)
@@ -619,14 +628,26 @@ PlasmoidItem {
                             color: "#d97757"
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize
                         }
+                        // What you said last, then Claude's reply to it.
                         PlasmaComponents3.Label {
-                            id: bubbleText
+                            id: bubbleYou
                             width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 28 - 32)
-                            text: root.call && root.call.text ? root.call.text : ""
+                            text: root.call && root.call.you ? T.tr("You") + ": " + root.call.you : ""
                             visible: text !== ""
                             wrapMode: Text.Wrap
-                            maximumLineCount: 4
-                            elide: Text.ElideLeft
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            color: "#c4b5a2"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                        }
+                        PlasmaComponents3.Label {
+                            id: bubbleClaude
+                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 28 - 32)
+                            text: root.call && root.call.claude ? "Claude: " + root.call.claude : ""
+                            visible: text !== ""
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 5
+                            elide: Text.ElideRight
                             color: "#f6eedc"
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
                         }

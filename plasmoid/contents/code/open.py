@@ -5,7 +5,7 @@ Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
        open.py --voice <folder>
        open.py --voice-resume <CLI session id>
-       open.py --follow [--debug]
+       open.py --follow <folder> [--debug]
        open.py --end
 
 With --new it starts a new Code session in that folder (made if missing): the panel's voice button
@@ -256,6 +256,60 @@ def lines_of(doc):
     return out
 
 
+def transcript(folder):
+    """The newest Claude Code transcript of a session in this folder: the CLI keeps it under
+    ~/.claude/projects/<the folder's path with every character but a letter or digit as ->."""
+    if not folder:
+        return None
+    where = os.path.join(os.path.expanduser("~/.claude/projects"), re.sub(r"[^A-Za-z0-9]", "-", folder))
+    files = glob.glob(os.path.join(where, "*.jsonl"))
+    return max(files, key=os.path.getmtime) if files else None
+
+
+def plain(text):
+    """Markdown to one plain line: no emphasis, code, headings or list marks."""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"^\s*(#+|[-*]|\d+\.)\s+", "", text, flags=re.M)
+    text = re.sub(r"[*_`]+", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def last_words(path):
+    """What you said last (the call passes it to the session as a prompt) and Claude's last reply."""
+    you = claude = ""
+    you_at = claude_at = ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 400000))
+            tail = f.read().decode("utf-8", "replace").splitlines()[1:]
+    except OSError:
+        return "", ""
+    for line in tail:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        kind = o.get("type")
+        if kind == "last-prompt" and o.get("lastPrompt"):
+            you = o["lastPrompt"]
+        elif kind == "user" and not o.get("isMeta"):
+            content = (o.get("message") or {}).get("content")
+            if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
+                you_at = o.get("timestamp") or you_at
+        elif kind == "assistant":
+            content = (o.get("message") or {}).get("content")
+            parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(content, list) else []
+            if any(t.strip() for t in parts):
+                claude = plain(" ".join(parts))
+                claude_at = o.get("timestamp") or claude_at
+    # A reply older than the last thing you said belongs to the question before: Claude is on it.
+    if you_at and claude_at and claude_at < you_at:
+        claude = ""
+    return plain(you), claude
+
+
 def write_call(state):
     state["voice"] = True
     state["at"] = int(time.time() * 1000)
@@ -266,9 +320,10 @@ def write_call(state):
     os.replace(tmp, CALL_FILE)
 
 
-def follow(debug=False, limit=3 * 3600):
+def follow(folder="", debug=False, limit=3 * 3600):
     """Writes the call's state and newest line until it ends (no End call button for 3 s)."""
     start = time.monotonic()
+    started_at = time.time()
     seen_at = None
     base = None
     last = None
@@ -305,9 +360,11 @@ def follow(debug=False, limit=3 * 3600):
                     break
             if state not in ("live", "muted"):
                 break
-        fresh = [t for role, t in lines if (role, t) not in base and role != "button" and len(t) > 1]
-        text = fresh[-1] if fresh else ""
-        current = {"active": True, "state": state, "text": text}
+        # The words come from the session's transcript, not the page: the window may show another
+        # session, and the page has the reply cut into single words.
+        path = transcript(folder)
+        you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
+        current = {"active": True, "state": state, "you": you, "claude": claude}
         # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
         if current != last or now - written > 10:
             write_call(current)
@@ -335,8 +392,9 @@ def main():
     global Atspi_
     if sys.argv[1:2] == ["--follow"]:
         Atspi_ = atspi()
+        rest = [a for a in sys.argv[2:] if a != "--debug"]
         if Atspi_:
-            follow(debug="--debug" in sys.argv[2:])
+            follow(os.path.abspath(os.path.expanduser(rest[0])) if rest else "", debug="--debug" in sys.argv[2:])
         return
     if sys.argv[1:2] == ["--end"]:
         Atspi_ = atspi()
