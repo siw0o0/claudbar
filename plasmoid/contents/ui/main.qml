@@ -243,12 +243,12 @@ PlasmoidItem {
     }
     Timer {
         // Often while Claude runs, rarely otherwise (only to catch a terminal session).
-        interval: root.inCall ? 400 : root.running ? 1500 : 10000
+        interval: root.inCall ? 250 : root.running ? 1500 : 10000
         repeat: true; running: true; triggeredOnStart: true
         onTriggered: { folder.folder = ""; folder.folder = "file://" + root.dir + "/sessions"; }
     }
     // Writes come in bursts (several per tool call): read once after a short quiet spell.
-    Timer { id: reread; interval: 200; onTriggered: root.readFiles() }
+    Timer { id: reread; interval: root.inCall ? 30 : 200; onTriggered: root.readFiles() }
     // A clock for "X min ago" and for fading dots; it reads nothing.
     Timer { interval: 15000; repeat: true; running: root.running; onTriggered: root.now = Date.now() }
     onRunningChanged: if (running) reread.restart()
@@ -689,44 +689,49 @@ PlasmoidItem {
                 hideOnWindowDeactivate: false
                 visible: root.inCall
                 mainItem: Rectangle {
-                    width: Math.min(Kirigami.Units.gridUnit * 28, Math.max(bubbleYou.implicitWidth, bubbleClaude.implicitWidth, bubbleState.implicitWidth) + 32)
-                    height: bubbleColumn.implicitHeight + 24
-                    radius: 16
-                    color: Qt.rgba(0.08, 0.075, 0.07, 0.72)
+                    readonly property real most: Kirigami.Units.gridUnit * 34
+                    width: Math.min(most, Math.max(bubbleYou.implicitWidth, bubbleClaude.implicitWidth, bubbleState.implicitWidth) + 40)
+                    height: bubbleColumn.implicitHeight + 28
+                    radius: 18
+                    color: Qt.rgba(0.07, 0.065, 0.06, 0.9)
+                    border.width: 1
+                    border.color: "#d97757"
                     Column {
                         id: bubbleColumn
-                        anchors.fill: parent; anchors.margins: 12; anchors.leftMargin: 16; anchors.rightMargin: 16
-                        spacing: 4
+                        anchors.fill: parent; anchors.margins: 14; anchors.leftMargin: 20; anchors.rightMargin: 20
+                        spacing: 6
                         PlasmaComponents3.Label {
                             id: bubbleState
-                            text: root.voiceStarting ? T.tr("Connecting…") : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
+                            text: root.voiceStarting ? T.tr("Connecting…")
+                                : root.call && root.call.you && !root.call.claude ? T.tr("Claude is answering…") : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
                                 : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
                             visible: text !== ""
-                            color: "#d97757"
+                            color: "#e8896b"
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                            font.bold: true
                         }
                         // What you said last, then Claude's reply to it.
                         PlasmaComponents3.Label {
                             id: bubbleYou
-                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 28 - 32)
+                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 34 - 40)
                             text: root.call && root.call.you ? T.tr("You") + ": " + root.call.you : ""
                             visible: text !== ""
                             wrapMode: Text.Wrap
-                            maximumLineCount: 2
+                            maximumLineCount: 3
                             elide: Text.ElideRight
-                            color: "#c4b5a2"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                            color: "#d8cbb8"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
                         }
                         PlasmaComponents3.Label {
                             id: bubbleClaude
-                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 28 - 32)
+                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 34 - 40)
                             text: root.call && root.call.claude ? "Claude: " + root.call.claude : ""
                             visible: text !== ""
                             wrapMode: Text.Wrap
-                            maximumLineCount: 5
+                            maximumLineCount: 6
                             elide: Text.ElideRight
-                            color: "#f6eedc"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+                            color: "#ffffff"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.25
                         }
                     }
                 }

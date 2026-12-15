@@ -310,6 +310,51 @@ def last_words(path):
     return plain(you), claude
 
 
+def page_words(doc):
+    """What the Claude Code page shows of the conversation: your last message ("You said") and
+    Claude's last reply ("Claude responded"), each a list item on the page (an article), read as
+    soon as it is there. A question newer than the last reply means Claude is still on it."""
+    you = claude = ""
+    you_index = claude_index = -1
+    index = 0
+    for n in nodes(doc):
+        try:
+            if n.get_role_name() != "article":
+                continue
+        except Exception:
+            continue
+        index += 1
+        heading = ""
+        parts = []
+        for part in nodes(n):
+            try:
+                role = part.get_role_name()
+            except Exception:
+                continue
+            if role == "heading" and not heading:
+                heading = part.get_name() or ""
+            elif role in ("paragraph", "list item", "heading"):
+                t = text_of(part).replace("\ufffc", " ").strip()
+                if t and (not parts or t not in parts[-1]):
+                    parts.append(t)
+        body = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        if heading.startswith("You said:"):
+            you, you_index = body or heading[len("You said:"):].strip(), index
+        elif heading.startswith("Claude responded:"):
+            claude, claude_index = body or heading[len("Claude responded:"):].strip(), index
+    if you_index > claude_index:
+        claude = ""
+    return you, claude
+
+
+def latest(text, size=320):
+    """The newest part of a long text, cut at a word: the bubble follows what is being written."""
+    if len(text) <= size:
+        return text
+    cut = text[-size:]
+    return "…" + cut[cut.find(" ") + 1:] if " " in cut else "…" + cut
+
+
 def write_call(state):
     state["voice"] = True
     state["at"] = int(time.time() * 1000)
@@ -366,16 +411,15 @@ def claude_audio():
 
 def follow(folder="", limit=3 * 3600):
     """Writes the call's state and words until it ends. The call is on while the app shows its
-    End call button or Claude records from the microphone, and while Claude keeps talking right
-    after (the microphone switched off, or the window on another session); it is over after 6 s
-    of none of these (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
+    End call button or Claude records from the microphone; it is over 2 s after neither (45 s at
+    the start). Every change of what it sees goes to voice-debug.jsonl."""
     start = time.monotonic()
     started_at = time.time()
     on_at = None
     last = None
     written = 0
     heard_at = -10.0
-    recording = playing = False
+    recording = False
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
 
@@ -389,8 +433,9 @@ def follow(folder="", limit=3 * 3600):
             app = claude_app(Atspi_)
             end_button = next(buttons(app, END, on_screen=False), None) if app else None
             if now - heard_at >= 1:
-                (recording, playing), heard_at = claude_audio(), now
+                recording, heard_at = claude_audio()[0], now
             state = ""
+            doc = None
             if end_button is not None:
                 doc = end_button
                 while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
@@ -399,24 +444,26 @@ def follow(folder="", limit=3 * 3600):
                 state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
             elif recording:
                 state = "live"
-            elif playing and on_at is not None and now - on_at < 20:
-                state = "muted"
-            what = {"app": app is not None, "end_button": end_button is not None, "recording": recording, "playing": playing}
+            what = {"app": app is not None, "end_button": end_button is not None, "recording": recording}
             if what != seen:
                 note(**what)
                 seen = what
             if state:
                 on_at = now
-            elif (on_at is not None and now - on_at > 6) or (on_at is None and now - start > 45):
+            elif (on_at is not None and now - on_at > 2) or (on_at is None and now - start > 45):
                 break
             else:
-                time.sleep(0.4)
+                time.sleep(0.25)
                 continue
-            # The words come from the session's transcript, not the page: the window may show
-            # another session, and the page has the reply cut into single words.
-            path = transcript(folder)
-            you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
-            current = {"active": True, "state": state, "you": you, "claude": claude}
+            # The words as the call's page shows them, as soon as they are there; with the window on
+            # another session, from the session's transcript (written once a message is whole).
+            you = claude = ""
+            if end_button is not None and doc is not None:
+                you, claude = page_words(doc)
+            if not you and not claude:
+                path = transcript(folder)
+                you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
+            current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude)}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
                 write_call(dict(current))
@@ -424,7 +471,7 @@ def follow(folder="", limit=3 * 3600):
                 note(write=current)
         except Exception as error:  # a node gone mid-read, a file mid-write: try again
             note(error=repr(error))
-        time.sleep(0.4)
+        time.sleep(0.25)
     note(end=True)
     write_call({"active": False, "state": "", "you": "", "claude": ""})
 

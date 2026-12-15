@@ -49,6 +49,7 @@ var catalogs = {
         "You": "Ty",
         "Recent voice conversations": "Ostatnie rozmowy głosowe",
         "Connecting…": "Łączę…",
+        "Claude is answering…": "Claude odpowiada…",
         "Call on · listening": "Rozmowa · słucham",
         "Call on · microphone off": "Rozmowa · mikrofon wyłączony",
         "The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.": "Rozmowa nie zaczęła się sama: kliknij Talk to Claude. Żeby zaczynała się sama, uruchamiaj Claude z --force-renderer-accessibility.",
