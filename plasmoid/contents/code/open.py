@@ -85,10 +85,10 @@ def open_url(url):
     print("opened")
 
 
-TALK = re.compile(r"talk to claude", re.I)
-# The app asks to confirm a folder that comes from a link; only a dialog naming this very folder is
-# answered, with its affirmative button.
-CONFIRM = re.compile(r"^(open|continue|trust|allow|yes|ok|otwórz|kontynuuj|zaufaj|zezwól|tak)\b", re.I)
+TALK = re.compile(r"^talk to claude$", re.I)
+# The app asks to confirm a folder that comes from a link ("Trust this workspace?"); only a dialog
+# naming this very folder is answered, with its affirmative button.
+CONFIRM = re.compile(r"^trust workspace$", re.I)
 
 
 def atspi():
@@ -111,7 +111,8 @@ def claude_app(Atspi):
 
 
 def nodes(o, depth=0):
-    """Every node under o that is on screen; hidden subtrees (other tabs, closed menus) are skipped."""
+    """Every node under o. The window's own panels carry no "showing" state, so nothing is
+    skipped here: callers check it on what they press."""
     if o is None or depth > 80:
         return
     yield o
@@ -120,79 +121,107 @@ def nodes(o, depth=0):
             child = o.get_child_at_index(i)
         except Exception:
             continue
-        if child is not None and child.get_state_set().contains(Atspi_.StateType.SHOWING):
-            yield from nodes(child, depth + 1)
+        yield from nodes(child, depth + 1)
+
+
+def text_of(n):
+    try:
+        return Atspi_.Text.get_text(n, 0, -1) if n.get_text_iface() is not None else ""
+    except Exception:
+        return ""
 
 
 def texts(o):
-    out = []
-    for n in nodes(o):
-        try:
-            out.append(n.get_name() or "")
-            # The path may sit in any element (a code block, a plain section), so every text counts.
-            t = n.get_text_iface()
-            if t is not None:
-                out.append(t.get_text(0, -1))
-        except Exception:
-            continue
-    return " ".join(out)
+    return " ".join((n.get_name() or "") + " " + text_of(n) for n in nodes(o))
+
+
+def showing(n):
+    try:
+        return n.get_state_set().contains(Atspi_.StateType.SHOWING)
+    except Exception:
+        return False
+
+
+def is_button(n):
+    try:
+        return n.get_role() in (Atspi_.Role.PUSH_BUTTON, Atspi_.Role.BUTTON)
+    except Exception:
+        return False
 
 
 def press(o):
     action = o.get_action_iface()
     if action is None:
         return False
-    for i in range(action.get_n_actions()):
-        if action.get_action_name(i) in ("press", "click", "activate", "doDefault"):
-            return action.do_action(i)
-    return action.get_n_actions() > 0 and action.do_action(0)
+    names = [Atspi_.Action.get_action_name(o, i) for i in range(Atspi_.Action.get_n_actions(o))]
+    for i, name in enumerate(names):
+        if name in ("press", "click", "activate", "doDefault"):
+            return Atspi_.Action.do_action(o, i)
+    return False
+
+
+def document_of(n):
+    """The web page a node is on: its name is the session's title."""
+    for _ in range(80):
+        n = n.get_parent()
+        if n is None:
+            return ""
+        if n.get_role() == Atspi_.Role.DOCUMENT_WEB:
+            return n.get_name() or ""
+    return ""
+
+
+def buttons(app, pattern):
+    for frame_index in range(app.get_child_count()):
+        for n in nodes(app.get_child_at_index(frame_index)):
+            if is_button(n) and pattern.match(n.get_name() or "") and showing(n):
+                yield n
 
 
 def talk_buttons(app):
-    """The "Talk to Claude" buttons on screen, keyed by where they are in the tree."""
-    found = {}
-    for frame_index in range(app.get_child_count()):
-        frame = app.get_child_at_index(frame_index)
-        for n in nodes(frame):
-            try:
-                if n.get_role() == Atspi_.Role.PUSH_BUTTON and TALK.search(n.get_name() or ""):
-                    found[n.path if hasattr(n, "path") else id(n)] = (n, frame)
-            except Exception:
-                continue
-    return found
+    """The "Talk to Claude" buttons on screen: their place in the tree, and the session they are in."""
+    return {n.path: (n, document_of(n)) for n in buttons(app, TALK)}
 
 
-def call(folder, before, wait=20.0):
-    """After the link: confirm the folder if asked, then press the new session's Talk button."""
-    end = time.monotonic() + wait
-    while time.monotonic() < end:
+def confirm(app, folder):
+    """Presses Trust in the dialog that names this folder; True when it did."""
+    for b in buttons(app, CONFIRM):
+        box = b
+        for _ in range(5):
+            box = box.get_parent()
+            if box is None:
+                break
+            if folder in texts(box):
+                return press(b)
+    return False
+
+
+def call(folder, before, wait=25.0, dry=False):
+    """After the link: confirm the folder if asked, then press the new session's Talk button.
+    The new session is the one whose button is new or whose page changed its title; a window that
+    went on showing one session with one button gets it pressed after a few seconds."""
+    start = time.monotonic()
+    while time.monotonic() - start < wait:
         # A click with Claude closed starts the app: it joins the bus after a moment.
         app = claude_app(Atspi_)
         if app is None:
             time.sleep(0.5)
             continue
-        for frame_index in range(app.get_child_count()):
-            frame = app.get_child_at_index(frame_index)
-            for n in nodes(frame):
-                try:
-                    role = n.get_role()
-                except Exception:
-                    continue
-                if role in (Atspi_.Role.DIALOG, Atspi_.Role.ALERT) and folder in texts(n):
-                    for b in nodes(n):
-                        if b.get_role() == Atspi_.Role.PUSH_BUTTON and CONFIRM.match(b.get_name() or ""):
-                            press(b)
-                            break
-        buttons = talk_buttons(app)
-        new = [b for key, b in buttons.items() if key not in before]
-        # The new session's button; with none new after a while, the one in the active window.
-        pick = new[0][0] if new else None
-        if pick is None and time.monotonic() > end - wait / 2:
-            active = [b for b, frame in buttons.values() if frame.get_state_set().contains(Atspi_.StateType.ACTIVE)]
-            pick = active[0] if active else None
-        if pick is not None and press(pick):
-            return True
-        time.sleep(0.25)
+        if not dry and confirm(app, folder):
+            time.sleep(0.5)
+            continue
+        found = talk_buttons(app)
+        new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
+        pick = new[0] if new else None
+        if pick is None and len(found) == 1 and time.monotonic() - start > 4:
+            pick = next(iter(found.values()))[0]
+        if pick is not None:
+            if dry:
+                print("would press Talk to Claude in", repr(document_of(pick)))
+                return True
+            if press(pick):
+                return True
+        time.sleep(0.2)
     return False
 
 
@@ -210,6 +239,10 @@ def main():
         Atspi_ = atspi() if voice else None
         app = claude_app(Atspi_) if Atspi_ else None
         before = talk_buttons(app) if app else {}
+        if "--dry" in sys.argv[3:]:
+            print("before:", {k: doc for k, (n, doc) in before.items()})
+            call(folder, {}, wait=2, dry=True)
+            return
         open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
         if voice:
             sys.stdout.flush()
