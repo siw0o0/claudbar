@@ -139,7 +139,7 @@ PlasmoidItem {
     function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
     // Hanging up switches the tile off at once; readings from before the click no longer count.
     property real endedAt: 0
-    function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end; true"); }
+    function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end " + quote(voiceFolder) + "; true"); }
     // The call as the follower last wrote it: active, state, newest line of text.
     property var call: null
     readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)

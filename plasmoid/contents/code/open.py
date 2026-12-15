@@ -6,7 +6,7 @@ Usage: open.py <CLI session id> [--unless-shown]
        open.py --voice <folder>
        open.py --voice-resume <CLI session id>
        open.py --follow <folder>
-       open.py --end
+       open.py --end [<folder>]
 
 With --new it starts a new Code session in that folder (made if missing): the panel's voice button
 uses one folder for its conversations, so the app's sidebar lists them together under its name.
@@ -333,40 +333,49 @@ def claude_pids():
     return pids
 
 
-def claude_hears():
-    """True while a Claude process records from a microphone: PipeWire sees it whatever the window
-    shows, minimized or on another session."""
+def claude_audio():
+    """What Claude's processes do with sound, as PipeWire sees it whatever the window shows:
+    (recording from a microphone, playing sound). During a call the app records (RecordStream)
+    while the microphone is on and plays Claude's voice (Playback)."""
     try:
         out = subprocess.run(["pw-dump"], capture_output=True, timeout=3).stdout
         nodes_ = json.loads(out or b"[]")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return False, False
     pids = None
+    recording = playing = False
     for o in nodes_:
-        props = ((o.get("info") or {}).get("props") or {})
-        if o.get("type") != "PipeWire:Interface:Node" or props.get("media.class") != "Stream/Input/Audio":
+        info = o.get("info") or {}
+        props = info.get("props") or {}
+        kind = props.get("media.class")
+        if o.get("type") != "PipeWire:Interface:Node" or kind not in ("Stream/Input/Audio", "Stream/Output/Audio"):
             continue
-        binary = str(props.get("application.process.binary", "")).lower()
-        if "claude" in binary:
-            return True
-        if pids is None:
-            pids = claude_pids()
-        if str(props.get("application.process.id", "")) in pids:
-            return True
-    return False
+        ours = "claude" in str(props.get("application.process.binary", "")).lower()
+        if not ours:
+            if pids is None:
+                pids = claude_pids()
+            ours = str(props.get("application.process.id", "")) in pids
+        if not ours:
+            continue
+        if kind == "Stream/Input/Audio" and info.get("state") != "suspended":
+            recording = True
+        if kind == "Stream/Output/Audio" and info.get("state") == "running":
+            playing = True
+    return recording, playing
 
 
 def follow(folder="", limit=3 * 3600):
     """Writes the call's state and words until it ends. The call is on while the app shows its
-    End call button or a Claude process records from the microphone; it is over after 6 s of
-    neither (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
+    End call button or Claude records from the microphone, and while Claude keeps talking right
+    after (the microphone switched off, or the window on another session); it is over after 6 s
+    of none of these (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
     start = time.monotonic()
     started_at = time.time()
     on_at = None
     last = None
     written = 0
     heard_at = -10.0
-    hears = False
+    recording = playing = False
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
 
@@ -380,7 +389,7 @@ def follow(folder="", limit=3 * 3600):
             app = claude_app(Atspi_)
             end_button = next(buttons(app, END, on_screen=False), None) if app else None
             if now - heard_at >= 1:
-                hears, heard_at = claude_hears(), now
+                (recording, playing), heard_at = claude_audio(), now
             state = ""
             if end_button is not None:
                 doc = end_button
@@ -388,9 +397,11 @@ def follow(folder="", limit=3 * 3600):
                     doc = doc.get_parent()
                 names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
                 state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
-            elif hears:
+            elif recording:
                 state = "live"
-            what = {"app": app is not None, "end_button": end_button is not None, "mic": hears}
+            elif playing and on_at is not None and now - on_at < 20:
+                state = "muted"
+            what = {"app": app is not None, "end_button": end_button is not None, "recording": recording, "playing": playing}
             if what != seen:
                 note(**what)
                 seen = what
@@ -445,13 +456,18 @@ def kwin(script):
         pass
 
 
-def end_call():
+def end_call(folder=""):
     """Presses End call. With the window minimized the app may not show the button: the window
     comes back unfocused for the moment it takes, then goes back down."""
     app = claude_app(Atspi_)
     b = next(buttons(app, END, on_screen=False), None) if app else None
     if b is not None and press(b):
         return True
+    # The window may show another session: the call's own session comes back first.
+    path = transcript(folder)
+    session = local_id(os.path.basename(path)[:-len(".jsonl")]) if path else None
+    if session:
+        open_url("claude://code/continue?session=%s&source=claudbar" % session)
     kwin(KWIN_SHOW)
     end = time.monotonic() + 4
     done = False
@@ -478,7 +494,8 @@ def main():
         return
     if sys.argv[1:2] == ["--end"]:
         Atspi_ = atspi()
-        print("ended" if Atspi_ and end_call() else "")
+        rest = sys.argv[2:]
+        print("ended" if Atspi_ and end_call(os.path.abspath(os.path.expanduser(rest[0])) if rest else "") else "")
         return
     if sys.argv[1:2] in (["--new"], ["--voice"]):
         folder = os.path.abspath(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 else ""
