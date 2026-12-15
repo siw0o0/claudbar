@@ -90,29 +90,34 @@ PlasmoidItem {
     readonly property var lastVoice: files.filter(s => s.project === voiceName && (s.title || s.cost) && now - s.at < 10800000)
         .reduce((best, s) => !best || s.at > best.at ? s : best, null)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
-    // The call runs in the background: the window in front before the click comes back once the
-    // call has started, and Claude goes back to being minimized (or is minimized when it was not
-    // open). Only a call that did not start leaves Claude in front, for a click by hand.
+    // The call runs in the background, in a window of its own: once it has started, Claude windows
+    // that were not there before the click are minimized and the window in front before it comes
+    // back. Only a call that did not start leaves its window in front, for a click by hand.
     property var prevTask: null
-    property bool claudeWasHidden: true
-    function claudeRow() {
+    property var claudeBefore: []
+    function claudeWindows() {
+        var out = [];
         for (var i = 0; i < tasks.count; i++) {
             var app = String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.AppId) || "");
-            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude") return i;
+            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude")
+                out.push(String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.WinIdList) || i));
         }
-        return -1;
+        return out;
     }
     function rememberWindows() {
-        var row = claudeRow();
-        prevTask = claudeInFront() || tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
-        claudeWasHidden = row < 0 || !!tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized);
+        prevTask = tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
+        claudeBefore = claudeWindows();
     }
     function restoreWindows() {
-        if (!prevTask) return;  // Claude was in front: it stays, showing the call
-        var row = claudeRow();
-        if (claudeWasHidden && row >= 0 && !tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized))
-            tasks.requestToggleMinimized(tasks.index(row, 0));
-        if (prevTask.valid) tasks.requestActivate(prevTask);
+        for (var i = 0; i < tasks.count; i++) {
+            var idx = tasks.index(i, 0);
+            var app = String(tasks.data(idx, TaskManager.AbstractTasksModel.AppId) || "");
+            if (!(app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude")) continue;
+            var id = String(tasks.data(idx, TaskManager.AbstractTasksModel.WinIdList) || i);
+            if (claudeBefore.indexOf(id) < 0 && !tasks.data(idx, TaskManager.AbstractTasksModel.IsMinimized))
+                tasks.requestToggleMinimized(idx);
+        }
+        if (prevTask && prevTask.valid) tasks.requestActivate(prevTask);
         prevTask = null;
     }
     readonly property string py: "python3 -I " + quote(openScript)
@@ -608,7 +613,8 @@ PlasmoidItem {
                         spacing: 4
                         PlasmaComponents3.Label {
                             id: bubbleState
-                            text: root.call && root.call.state ? root.call.state : ""
+                            text: !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
+                                : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
                             visible: text !== ""
                             color: "#d97757"
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize

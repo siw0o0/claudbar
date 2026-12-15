@@ -218,6 +218,25 @@ const resume = async ($: EngineInterface) => {
   if (session?.state === 'waiting' && session.tool) await mark($, { state: 'working' })
 }
 
+// Voice conversations: the widget's microphone starts sessions in one folder (it names the folder
+// and the sidebar section in voice.json). Such a session files itself under that section of the
+// desktop app's sidebar on its first turn; the app makes a session only once a call passes it a request.
+let filed = false
+const fileVoice = async ($: EngineInterface) => {
+  if (filed) return
+  filed = true
+  try {
+    const voice = JSON.parse(await $.fs.read(`${await cache($)}/voice.json`)) as { folder?: string; section?: string }
+    if (!voice.folder || !voice.section || (await $.session.cwd()) !== voice.folder) return
+    const made = await $.mcp.call('ccd_sidebar', 'create_section', { name: voice.section })
+    const text = made.content.map(b => (b as { text?: string }).text ?? '').join(' ')
+    const id = /"id"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? /\b(cg-[0-9a-f-]+)/.exec(text)?.[1]
+    if (id) await $.mcp.call('ccd_sidebar', 'move_sessions', { session_ids: ['self'], section_id: id })
+  } catch {
+    // Outside the desktop app (no sidebar), or no voice folder set: nothing to file.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -250,6 +269,7 @@ export const register: Register = on => {
         agents.clear()
       }
       await mark($, { state: 'working', tool: null, agents: agents.size })
+      void fileVoice($)
     } else {
       agents.add(e.agentId)
       await count($)

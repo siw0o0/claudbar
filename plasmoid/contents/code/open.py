@@ -235,6 +235,7 @@ def call(folder, before, wait=25.0, dry=False):
 END = re.compile(r"^(end call|hang up|leave call)$", re.I)
 STATE = re.compile(r"^(listening|speaking|thinking|connecting|muted|reconnecting|working)\b", re.I)
 CALL_FILE = os.path.expanduser("~/.cache/claudbar/sessions/voice-call.json")
+VOICE_FILE = os.path.expanduser("~/.cache/claudbar/voice.json")
 DEBUG_FILE = os.path.expanduser("~/.cache/claudbar/voice-debug.jsonl")
 
 
@@ -290,8 +291,9 @@ def follow(debug=False, limit=3 * 3600):
         lines = lines_of(doc) if doc is not None else []
         if base is None:
             base = set(lines)
-        # Near the End call button: what the call is doing (listening, speaking...).
-        state = ""
+        # The call's microphone button says whether it hears you; a word near End call, if the app
+        # shows one, says what it is doing.
+        state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for role, t in lines if role == "button") else "live"
         box = end_button
         for _ in range(4):
             box = box.get_parent() if box is not None else None
@@ -301,7 +303,7 @@ def follow(debug=False, limit=3 * 3600):
                 if STATE.match(text):
                     state = text
                     break
-            if state:
+            if state not in ("live", "muted"):
                 break
         fresh = [t for role, t in lines if (role, t) not in base and role != "button" and len(t) > 1]
         text = fresh[-1] if fresh else ""
@@ -346,6 +348,11 @@ def main():
             return
         os.makedirs(folder, exist_ok=True)
         voice = sys.argv[1] == "--voice"
+        if voice:
+            # For the Claudbar mod: sessions in this folder file themselves under this sidebar section.
+            os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
+            with open(VOICE_FILE, "w", encoding="utf-8") as f:
+                json.dump({"folder": folder, "section": os.path.basename(folder)}, f, ensure_ascii=False)
         Atspi_ = atspi() if voice else None
         app = claude_app(Atspi_) if Atspi_ else None
         before = talk_buttons(app) if app else {}
@@ -353,7 +360,9 @@ def main():
             print("before:", {k: doc for k, (n, doc) in before.items()})
             call(folder, {}, wait=2, dry=True)
             return
-        open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
+        # A call gets a window of its own: the widget minimizes it, and the call's page stays put
+        # whatever the main window shows.
+        open_url("claude://code/new?%sfolder=%s&source=claudbar" % ("window=new&" if voice else "", urllib.parse.quote(folder, safe="")))
         if voice:
             sys.stdout.flush()
             print("called" if Atspi_ and call(folder, before) else "no-call")
@@ -367,7 +376,7 @@ def main():
         Atspi_ = atspi()
         app = claude_app(Atspi_) if Atspi_ else None
         before = talk_buttons(app) if app else {}
-        open_url("claude://code/continue?session=%s&source=claudbar" % session)
+        open_url("claude://code/continue?session=%s&window=new&source=claudbar" % session)
         sys.stdout.flush()
         print("called" if Atspi_ and call("", before) else "no-call")
         return
