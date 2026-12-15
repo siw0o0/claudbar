@@ -78,6 +78,23 @@ PlasmoidItem {
     readonly property bool compactMode: Plasmoid.configuration.compact || small
     readonly property real cost: sessions.reduce((sum, s) => sum + (s.cost || 0), 0)
 
+    // Voice: a microphone button at the bar's left starts a new Code session in one folder kept for
+    // voice conversations, so the app's sidebar lists them together under the folder's name. The
+    // call itself starts with the app's own "Talk to Claude" button: nothing outside the app can
+    // start one. After a recent voice conversation the button grows a second half that goes back to it.
+    readonly property bool voice: Plasmoid.configuration.voice
+    readonly property string voiceFolder: (Plasmoid.configuration.voiceFolder || home + "/" + T.tr("Voice conversations")).replace(/^~(?=\/|$)/, home).replace(/\/+$/, "")
+    readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
+    readonly property var lastVoice: files.filter(s => s.project === voiceName && (s.title || s.cost) && now - s.at < 10800000)
+        .reduce((best, s) => !best || s.at > best.at ? s : best, null)
+    function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
+    function newVoice() {
+        var url = "claude://code/new?folder=" + encodeURIComponent(voiceFolder) + "&source=claudbar";
+        launcher.connectSource("if command -v python3 >/dev/null; then python3 -I " + quote(openScript) + " --new " + quote(voiceFolder) + "; else "
+            + "mkdir -p " + quote(voiceFolder) + " && xdg-open " + quote(url) + " && echo opened; fi; true");
+        root.expanded = false;
+    }
+
     // Shown name: a custom one from the popup, else the conversation title, else the project.
     // The bar has room for the title's first words only; the list shows all of it.
     readonly property var names: { try { return JSON.parse(Plasmoid.configuration.names); } catch (e) { return {}; } }
@@ -116,13 +133,15 @@ PlasmoidItem {
         context: { bg: "#dad1fb", ink: "#21184f", dim: "#574b8c", accent: "#33269a", light: true },
         five_hour: { bg: "#4a1352", ink: "#ffffff", dim: "#e2b8e0", accent: "#f59bc6", light: false },
         seven_day: { bg: "#b51e50", ink: "#ffffff", dim: "#f8c6d2", accent: "#ffd99c", light: false },
-        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true }
+        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true },
+        voice: { bg: "#d97757", ink: "#fff6ee", light: false }
     })
 
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     // Without Claude the widget takes no space; the spacers around it take over.
-    Plasmoid.status: running ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
+    // The voice button stays on the panel without Claude: a click starts the app.
+    Plasmoid.status: running || voice ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
     toolTipMainText: "Claude"
     toolTipSubText: lead ? nameOf(lead) + ": " + stateText(lead) : T.tr("No active session")
 
@@ -395,6 +414,32 @@ PlasmoidItem {
         anchors.fill: parent; anchors.topMargin: 6; anchors.bottomMargin: 6
         radius: 12
     }
+    // One half of the voice button: an icon on the tile, lit on hover.
+    component VoiceHalf: MouseArea {
+        id: half
+        property string icon
+        property string tip
+        property real side
+        property color ink
+        property real rounding
+        width: side; height: side
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 3
+            radius: Math.max(0, half.rounding - 3)
+            color: half.ink
+            opacity: half.pressed ? 0.25 : half.containsMouse ? 0.14 : 0
+        }
+        Kirigami.Icon {
+            anchors.centerIn: parent
+            width: Math.round(half.side * 0.5); height: width
+            source: half.icon
+            isMask: true
+            color: half.ink
+        }
+        PlasmaComponents3.ToolTip { text: half.tip }
+    }
     component Meter: Item {
         id: meter
         property string name
@@ -443,14 +488,51 @@ PlasmoidItem {
     readonly property real barWidth: Math.max(Math.min(Kirigami.Units.gridUnit * Plasmoid.configuration.width, small ? Screen.width * 0.4 : Infinity), minBar)
 
     // Repeaters below count by index, so a read updates rows in place instead of rebuilding them.
-    compactRepresentation: MouseArea {
-        id: compact
-        readonly property int pad: Kirigami.Units.largeSpacing
+    compactRepresentation: Item {
+        id: panelPart
         // A fixed width: the panel does not shift when names, states or times change.
-        Layout.minimumWidth: root.running ? root.barWidth : 0
+        Layout.minimumWidth: (root.voice ? mic.width + (root.running ? 6 : 0) : 0) + compact.width
         Layout.preferredWidth: Layout.minimumWidth
         Layout.maximumWidth: Layout.minimumWidth
         Layout.fillWidth: false
+
+        // The voice button: a square microphone tile, and with a recent voice conversation a wider
+        // one whose second half goes back to it.
+        Rectangle {
+            id: mic
+            visible: root.voice
+            readonly property real side: Math.max(0, panelPart.height - 12)
+            readonly property bool two: !!root.lastVoice
+            readonly property color ink: root.tiles ? root.pills.voice.ink : root.claude ? "#f0eee6" : Kirigami.Theme.textColor
+            y: 6; height: side
+            width: visible ? side * (two ? 2 : 1) : 0
+            radius: root.tiles ? 12 : root.claude ? 10 : 8
+            color: root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
+            Row {
+                VoiceHalf {
+                    side: mic.side; ink: mic.ink; rounding: mic.radius
+                    icon: "audio-input-microphone-symbolic"
+                    tip: T.tr("New voice conversation") + "\n" + T.tr("In the app, click Talk to Claude to start the call")
+                    onClicked: root.newVoice()
+                }
+                Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
+                VoiceHalf {
+                    side: mic.side; ink: mic.ink; rounding: mic.radius
+                    visible: mic.two
+                    width: mic.side - 1
+                    icon: "view-history-symbolic"
+                    tip: mic.two ? T.tr("Back to the last voice conversation") + ":\n" + root.fullNameOf(root.lastVoice) : ""
+                    onClicked: if (mic.two) root.openChat(root.lastVoice.id)
+                }
+            }
+        }
+
+    MouseArea {
+        id: compact
+        readonly property int pad: Kirigami.Units.largeSpacing
+        x: root.voice ? mic.width + 6 : 0
+        height: parent.height
+        width: root.running ? root.barWidth : 0
         hoverEnabled: true
         onClicked: root.activate()
         Binding { target: root; property: "minBar"; value: gauges.implicitWidth + marks.implicitWidth + Kirigami.Units.gridUnit * 11 + compact.pad * 2 + Kirigami.Units.largeSpacing }
@@ -594,6 +676,7 @@ PlasmoidItem {
                 }
             }
         }
+    }
     }
 
     // One-line rows with fixed column widths: nothing moves on hover or on refresh.

@@ -32,6 +32,14 @@
     <entry name="notify" type="Bool">
       <default>true</default>
     </entry>
+    <!-- A microphone button at the bar's left that starts a new voice conversation in the app. -->
+    <entry name="voice" type="Bool">
+      <default>true</default>
+    </entry>
+    <!-- Folder for voice conversations; empty: "Voice conversations" (translated) in the home folder. -->
+    <entry name="voiceFolder" type="String">
+      <default></default>
+    </entry>
     <!-- When the list was last cleared (ms since the epoch): sessions finished before it are hidden. -->
     <entry name="clearedAt" type="String">
       <default>0</default>

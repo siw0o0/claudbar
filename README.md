@@ -23,7 +23,8 @@ A click on the bar opens the list of recent sessions and your limits:
 - **Plan limits.** The 5-hour and weekly usage, with the time until each resets. Values turn amber past 80% and red past 95%.
 - **One click to the chat.** While a session waits, a click on the bar opens that chat in the Claude desktop app, bringing the window back if it was minimized.
 - **The session list.** Sessions from the last 10 minutes (at least 3). Click a row to open its chat, pin a session to the bar, or give it a short name. *Clear* hides the finished ones; sessions still going stay, and so does the latest one when nothing is going.
-- **Out of the way.** The widget hides while Claude is closed and takes no space on the panel.
+- **Voice conversations.** A microphone tile at the bar's left starts a new Code session in a folder kept for voice conversations, so the app's sidebar lists them together under that folder's name; click *Talk to Claude* in the app to start the call (nothing outside the app can start one). For 3 hours after a voice conversation the tile grows a second half that goes back to it. The app asks to confirm a folder that comes from a link.
+- **Out of the way.** Without Claude only the microphone tile stays on the panel; with it turned off the widget hides and takes no space.
 
 ## Install
 
@@ -65,6 +66,7 @@ Right-click the widget and choose *Configure Claudbar…*
 - **Compact**: percentages only, without the bars. On a small screen (a laptop's) the bar turns compact and narrower by itself; this can be turned off.
 - **Cost**: show or hide the session's API-equivalent cost.
 - **Notifications**: notify when a session waits for you or fails.
+- **Voice**: the microphone tile, and the folder voice conversations start in (empty: `~/Voice conversations`, translated with the system language).
 - **Look**: the Claude style (on by default) with a warm dark bar and list, sparks, serif session names and clay and kraft accents. Turned off, Claudbar follows your Plasma theme and shows plain blue, orange and green dots. The Tiles option puts each part of the bar on its own coloured tile (navy session, lavender context, plum and crimson limits, lime cost) in normal-size text, to match the Tiles theme of the Wydma desktop widget.
 
 Session names come from the conversation's title (its first words on the bar, all of it in the list), or the project folder until there is a title.

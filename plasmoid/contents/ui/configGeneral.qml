@@ -13,6 +13,8 @@ KCM.SimpleKCM {
     property alias cfg_autoCompact: autoCompact.checked
     property alias cfg_showCost: showCost.checked
     property alias cfg_notify: notify.checked
+    property alias cfg_voice: voice.checked
+    property alias cfg_voiceFolder: voiceFolder.text
 
     Kirigami.FormLayout {
         QQC2.SpinBox {
@@ -41,6 +43,19 @@ KCM.SimpleKCM {
             id: notify
             Kirigami.FormData.label: T.tr("Notifications")
             text: T.tr("Notify when a session waits for you or fails")
+        }
+        QQC2.CheckBox {
+            id: voice
+            Kirigami.FormData.label: T.tr("Voice")
+            text: T.tr("Microphone button that starts a new voice conversation")
+        }
+        QQC2.TextField {
+            id: voiceFolder
+            Kirigami.FormData.label: T.tr("Folder")
+            enabled: voice.checked
+            placeholderText: "~/" + T.tr("Voice conversations")
+            QQC2.ToolTip.text: T.tr("Where voice conversations start; the app's sidebar lists them under its name. Empty: %1", placeholderText)
+            QQC2.ToolTip.visible: hovered
         }
         QQC2.CheckBox {
             id: claudeStyle
