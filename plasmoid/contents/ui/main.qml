@@ -79,9 +79,11 @@ PlasmoidItem {
     readonly property real cost: sessions.reduce((sum, s) => sum + (s.cost || 0), 0)
 
     // Voice: a microphone button at the bar's left starts a new Code session in one folder kept for
-    // voice conversations, so the app's sidebar lists them together under the folder's name. The
-    // call itself starts with the app's own "Talk to Claude" button: nothing outside the app can
-    // start one. After a recent voice conversation the button grows a second half that goes back to it.
+    // voice conversations, so the app's sidebar lists them together under the folder's name, and
+    // starts a voice call in it: open.py presses the app's "Talk to Claude" button over the
+    // accessibility bus (the app has to run with --force-renderer-accessibility; without it the
+    // session only opens). After a recent voice conversation the button grows a second half that
+    // goes back to it.
     readonly property bool voice: Plasmoid.configuration.voice
     readonly property string voiceFolder: (Plasmoid.configuration.voiceFolder || home + "/" + T.tr("Voice conversations")).replace(/^~(?=\/|$)/, home).replace(/\/+$/, "")
     readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
@@ -90,9 +92,11 @@ PlasmoidItem {
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
     function newVoice() {
         var url = "claude://code/new?folder=" + encodeURIComponent(voiceFolder) + "&source=claudbar";
-        launcher.connectSource("if command -v python3 >/dev/null; then python3 -I " + quote(openScript) + " --new " + quote(voiceFolder) + "; else "
+        launcher.connectSource("if command -v python3 >/dev/null; then python3 -I " + quote(openScript) + " --voice " + quote(voiceFolder) + "; else "
             + "mkdir -p " + quote(voiceFolder) + " && xdg-open " + quote(url) + " && echo opened; fi; true");
         root.expanded = false;
+        // The window comes forward at once; the call starts in it a moment later.
+        if (running) raiseClaude();
     }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
@@ -237,6 +241,8 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             var opened = String(data["stdout"]).indexOf("opened") >= 0;
+            if (String(data["stdout"]).indexOf("no-call") >= 0)
+                note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
             if (opened) root.raiseClaude();
             // A click on the panel that opened no chat shows the list instead: a terminal session,
             // a session the app no longer has, or the chat Claude already shows ("shown").
@@ -512,7 +518,7 @@ PlasmoidItem {
                 VoiceHalf {
                     side: mic.side; ink: mic.ink; rounding: mic.radius
                     icon: "audio-input-microphone-symbolic"
-                    tip: T.tr("New voice conversation") + "\n" + T.tr("In the app, click Talk to Claude to start the call")
+                    tip: T.tr("New voice conversation") + "\n" + T.tr("Starts the call by itself")
                     onClicked: root.newVoice()
                 }
                 Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
