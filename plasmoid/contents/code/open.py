@@ -274,12 +274,14 @@ def call(folder, before, wait=25.0, dry=False, prompt=""):
             if new and prompt and sent_in is None:
                 doc = document_node(new[0])
                 entry = next((n for n in nodes(doc) if n.get_role() == Atspi_.Role.ENTRY), None) if doc else None
-                typed = text_of(entry) if entry is not None else ""
+                # The box holds its text in a paragraph inside it: the box's own text is one
+                # object character.
+                typed = texts(entry).replace("\ufffc", " ") if entry is not None else ""
                 if marker not in typed and entry is not None and entry.get_editable_text_iface() is not None:
                     Atspi_.EditableText.set_text_contents(entry, prompt)
-                    typed = text_of(entry)
+                    typed = texts(entry).replace("\ufffc", " ")
                 send = next((n for n in nodes(doc) if is_button(n) and SEND.match(n.get_name() or "") and showing(n)), None) if doc else None
-                note(typed=typed[:60], send=send is not None)
+                note(typed=re.sub(r"\s+", " ", typed).strip()[:80], send=send is not None)
                 if marker in typed and send is not None and press(send):
                     sent_in = doc
                     note(sent=True)
