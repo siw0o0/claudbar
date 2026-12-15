@@ -5,7 +5,7 @@ Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
        open.py --voice <folder>
        open.py --voice-resume <CLI session id>
-       open.py --follow <folder> [--debug]
+       open.py --follow <folder>
        open.py --end
 
 With --new it starts a new Code session in that folder (made if missing): the panel's voice button
@@ -15,8 +15,8 @@ the desktop's accessibility bus (AT-SPI) and presses it, with no pointer or keys
 needs the app started with --force-renderer-accessibility: without it Chromium shows no buttons
 there, and the session only opens ("no-call" is printed).
 With --follow it watches the call from the same bus and writes its state and latest line of text
-to ~/.cache/claudbar/sessions/voice-call.json for the panel's bubble, until the call ends; --debug
-also logs what changed on the call's page to ~/.cache/claudbar/voice-debug.jsonl. --end hangs up.
+to ~/.cache/claudbar/sessions/voice-call.json for the panel's bubble, until the call ends, and
+logs what it sees to ~/.cache/claudbar/voice-debug.jsonl. --end hangs up.
 
 With --unless-shown (Claude's window is in front) it prints "shown" and opens nothing when the
 app already shows that chat: the one it focused last.
@@ -320,69 +320,149 @@ def write_call(state):
     os.replace(tmp, CALL_FILE)
 
 
-def follow(folder="", debug=False, limit=3 * 3600):
-    """Writes the call's state and newest line until it ends (no End call button for 3 s)."""
+def claude_pids():
+    pids = set()
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open("/proc/%s/cmdline" % d, "rb") as f:
+                    if b"/claude-desktop" in f.read().split(b"\0")[0]:
+                        pids.add(d)
+            except OSError:
+                continue
+    return pids
+
+
+def claude_hears():
+    """True while a Claude process records from a microphone: PipeWire sees it whatever the window
+    shows, minimized or on another session."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, timeout=3).stdout
+        nodes_ = json.loads(out or b"[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    pids = None
+    for o in nodes_:
+        props = ((o.get("info") or {}).get("props") or {})
+        if o.get("type") != "PipeWire:Interface:Node" or props.get("media.class") != "Stream/Input/Audio":
+            continue
+        binary = str(props.get("application.process.binary", "")).lower()
+        if "claude" in binary:
+            return True
+        if pids is None:
+            pids = claude_pids()
+        if str(props.get("application.process.id", "")) in pids:
+            return True
+    return False
+
+
+def follow(folder="", limit=3 * 3600):
+    """Writes the call's state and words until it ends. The call is on while the app shows its
+    End call button or a Claude process records from the microphone; it is over after 6 s of
+    neither (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
     start = time.monotonic()
     started_at = time.time()
-    seen_at = None
-    base = None
+    on_at = None
     last = None
     written = 0
-    logged = []
-    log = open(DEBUG_FILE, "w", encoding="utf-8") if debug else None
+    heard_at = -10.0
+    hears = False
+    seen = None
+    log = open(DEBUG_FILE, "w", encoding="utf-8")
+
+    def note(**what):
+        log.write(json.dumps(dict(t=round(time.monotonic() - start, 1), **what), ensure_ascii=False) + "\n")
+        log.flush()
+
     while time.monotonic() - start < limit:
-        app = claude_app(Atspi_)
-        end_button = next(buttons(app, END, on_screen=False), None) if app else None
         now = time.monotonic()
-        if end_button is None:
-            if (seen_at is not None and now - seen_at > 3) or (seen_at is None and now - start > 30):
+        try:
+            app = claude_app(Atspi_)
+            end_button = next(buttons(app, END, on_screen=False), None) if app else None
+            if now - heard_at >= 1:
+                hears, heard_at = claude_hears(), now
+            state = ""
+            if end_button is not None:
+                doc = end_button
+                while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
+                    doc = doc.get_parent()
+                names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
+                state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
+            elif hears:
+                state = "live"
+            what = {"app": app is not None, "end_button": end_button is not None, "mic": hears}
+            if what != seen:
+                note(**what)
+                seen = what
+            if state:
+                on_at = now
+            elif (on_at is not None and now - on_at > 6) or (on_at is None and now - start > 45):
                 break
-            time.sleep(0.4)
-            continue
-        seen_at = now
-        doc = end_button
-        while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
-            doc = doc.get_parent()
-        lines = lines_of(doc) if doc is not None else []
-        if base is None:
-            base = set(lines)
-        # The call's microphone button says whether it hears you; a word near End call, if the app
-        # shows one, says what it is doing.
-        state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for role, t in lines if role == "button") else "live"
-        box = end_button
-        for _ in range(4):
-            box = box.get_parent() if box is not None else None
-            if box is None:
-                break
-            for role, text in lines_of(box):
-                if STATE.match(text):
-                    state = text
-                    break
-            if state not in ("live", "muted"):
-                break
-        # The words come from the session's transcript, not the page: the window may show another
-        # session, and the page has the reply cut into single words.
-        path = transcript(folder)
-        you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
-        current = {"active": True, "state": state, "you": you, "claude": claude}
-        # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
-        if current != last or now - written > 10:
-            write_call(current)
-            last, written = current, now
-        if log is not None:
-            added = [l for l in lines if l not in logged]
-            if added:
-                log.write(json.dumps({"t": round(now - start, 1), "state": state, "added": added[-40:]}, ensure_ascii=False) + "\n")
-                log.flush()
-            logged = lines
+            else:
+                time.sleep(0.4)
+                continue
+            # The words come from the session's transcript, not the page: the window may show
+            # another session, and the page has the reply cut into single words.
+            path = transcript(folder)
+            you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
+            current = {"active": True, "state": state, "you": you, "claude": claude}
+            # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
+            if current != last or now - written > 10:
+                write_call(dict(current))
+                last, written = current, now
+                note(write=current)
+        except Exception as error:  # a node gone mid-read, a file mid-write: try again
+            note(error=repr(error))
         time.sleep(0.4)
-    write_call({"active": False, "state": "", "text": ""})
+    note(end=True)
+    write_call({"active": False, "state": "", "you": "", "claude": ""})
+
+
+KWIN_SHOW = """const app = "com.anthropic.Claude";
+for (const w of workspace.windowList())
+    if (w.normalWindow && (w.desktopFileName === app || w.resourceClass === app) && w.minimized) w.minimized = false;
+"""
+KWIN_HIDE = """const app = "com.anthropic.Claude";
+for (const w of workspace.windowList())
+    if (w.normalWindow && (w.desktopFileName === app || w.resourceClass === app) && w !== workspace.activeWindow) w.minimized = true;
+"""
+
+
+def kwin(script):
+    """Runs a short KWin script over D-Bus (load, run, unload)."""
+    path = os.path.join(os.path.expanduser("~/.cache/claudbar"), "kwin-voice.js")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(script)
+    call_ = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
+    try:
+        subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-voice"], capture_output=True, timeout=3)
+        out = subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-voice"], capture_output=True, timeout=3, text=True).stdout
+        number = re.search(r"-?\d+", out or "")
+        if number and int(number.group()) >= 0:
+            subprocess.run(call_ + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
+        subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-voice"], capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def end_call():
+    """Presses End call. With the window minimized the app may not show the button: the window
+    comes back unfocused for the moment it takes, then goes back down."""
     app = claude_app(Atspi_)
     b = next(buttons(app, END, on_screen=False), None) if app else None
-    return bool(b is not None and press(b))
+    if b is not None and press(b):
+        return True
+    kwin(KWIN_SHOW)
+    end = time.monotonic() + 4
+    done = False
+    while time.monotonic() < end and not done:
+        app = claude_app(Atspi_)
+        b = next(buttons(app, END, on_screen=False), None) if app else None
+        done = b is not None and press(b)
+        if not done:
+            time.sleep(0.2)
+    kwin(KWIN_HIDE)
+    return done
 
 
 Atspi_ = None
@@ -394,7 +474,7 @@ def main():
         Atspi_ = atspi()
         rest = [a for a in sys.argv[2:] if a != "--debug"]
         if Atspi_:
-            follow(os.path.abspath(os.path.expanduser(rest[0])) if rest else "", debug="--debug" in sys.argv[2:])
+            follow(os.path.abspath(os.path.expanduser(rest[0])) if rest else "")
         return
     if sys.argv[1:2] == ["--end"]:
         Atspi_ = atspi()

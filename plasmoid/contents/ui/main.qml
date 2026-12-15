@@ -122,7 +122,11 @@ PlasmoidItem {
     }
     readonly property string py: "python3 -I " + quote(openScript)
     property string voiceCommand: ""
+    // From the click until the call is up (or failed) the tile already shows it as switched on.
+    property bool voiceStarting: false
+    Timer { interval: 40000; running: root.voiceStarting; onTriggered: root.voiceStarting = false }
     function startVoice(args) {
+        voiceStarting = true;
         rememberWindows();
         voiceCommand = py + " " + args + "; true";
         launcher.connectSource(voiceCommand);
@@ -130,10 +134,12 @@ PlasmoidItem {
     }
     function newVoice() { startVoice("--voice " + quote(voiceFolder)); }
     function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
-    function endVoice() { launcher.connectSource(py + " --end; true"); }
+    // Hanging up switches the tile off at once; readings from before the click no longer count.
+    property real endedAt: 0
+    function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end; true"); }
     // The call as the follower last wrote it: active, state, newest line of text.
     property var call: null
-    readonly property bool inCall: !!call && call.active && now - call.at < 30000
+    readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)
     // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
     P5Support.DataSource { id: follower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
     function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
@@ -285,10 +291,15 @@ PlasmoidItem {
             if (source === root.voiceCommand) {
                 root.voiceCommand = "";
                 if (out.indexOf("called") >= 0) {
+                    // Switched on until the follower's first reading takes over.
+                    root.call = { voice: true, active: true, state: "live", you: "", claude: "", at: Date.now() };
+                    root.now = Date.now();
+                    root.voiceStarting = false;
                     root.restoreWindows();
                     root.followCall();
                     reread.restart();
                 } else {
+                    root.voiceStarting = false;
                     root.prevTask = null;
                     root.raiseClaude();
                     note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
@@ -587,7 +598,7 @@ PlasmoidItem {
                     side: mic.side; ink: mic.ink; rounding: mic.radius
                     icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
                     tip: root.inCall ? T.tr("End the call") : T.tr("New voice conversation")
-                    onClicked: root.inCall ? root.endVoice() : root.newVoice()
+                    onClicked: root.voiceStarting ? null : root.inCall ? root.endVoice() : root.newVoice()
                 }
                 Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
                 VoiceHalf {
@@ -622,7 +633,7 @@ PlasmoidItem {
                         spacing: 4
                         PlasmaComponents3.Label {
                             id: bubbleState
-                            text: !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
+                            text: root.voiceStarting ? T.tr("Connecting…") : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
                                 : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
                             visible: text !== ""
                             color: "#d97757"
