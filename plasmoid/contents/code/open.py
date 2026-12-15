@@ -203,32 +203,57 @@ def confirm(app, folder):
     return False
 
 
+START_LOG = os.path.expanduser("~/.cache/claudbar/voice-start.jsonl")
+
+
 def call(folder, before, wait=25.0, dry=False):
-    """After the link: confirm the folder if asked, then press the new session's Talk button.
-    The new session is the one whose button is new or whose page changed its title; a window that
-    went on showing one session with one button gets it pressed after a few seconds."""
+    """After the link: confirm the folder if asked, then press the new session's Talk button: one
+    that was not there before, or whose page changed its title (the window went on to the new
+    session). A button of the session shown before the click is never pressed. What it sees goes
+    to voice-start.jsonl."""
     start = time.monotonic()
+    log = open(START_LOG, "w", encoding="utf-8")
+
+    def note(**what):
+        log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
+        log.flush()
+
+    note(before=[doc for n, doc in before.values()])
+    seen = None
     while time.monotonic() - start < wait:
-        # A click with Claude closed starts the app: it joins the bus after a moment.
-        app = claude_app(Atspi_)
-        if app is None:
-            time.sleep(0.5)
-            continue
-        if not dry and folder and confirm(app, folder):
-            time.sleep(0.5)
-            continue
-        found = talk_buttons(app)
-        new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
-        pick = new[0] if new else None
-        if pick is None and len(found) == 1 and time.monotonic() - start > 4:
-            pick = next(iter(found.values()))[0]
-        if pick is not None:
-            if dry:
-                print("would press Talk to Claude in", repr(document_of(pick)))
-                return True
-            if press(pick):
-                return True
+        try:
+            # A click with Claude closed starts the app: it joins the bus after a moment.
+            app = claude_app(Atspi_)
+            if app is None:
+                time.sleep(0.5)
+                continue
+            if not dry and folder and confirm(app, folder):
+                note(confirmed=folder)
+                time.sleep(0.5)
+                continue
+            found = talk_buttons(app)
+            frames = []
+            for i in range(app.get_child_count()):
+                frame = app.get_child_at_index(i)
+                frames.append([frame.get_name() if frame is not None else None,
+                               [d.get_name() for d in nodes(frame) if d.get_role() == Atspi_.Role.DOCUMENT_WEB]])
+            new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
+            what = {"frames": frames, "talk": [doc for n, doc in found.values()], "new": len(new)}
+            if what != seen:
+                note(**what)
+                seen = what
+            if new:
+                if dry:
+                    print("would press Talk to Claude in", repr(document_of(new[0])))
+                    return True
+                pressed = press(new[0])
+                note(pressed=pressed, doc=document_of(new[0]))
+                if pressed:
+                    return True
+        except Exception as error:
+            note(error=repr(error))
         time.sleep(0.2)
+    note(gave_up=True)
     return False
 
 
@@ -275,7 +300,7 @@ def plain(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-TALK = re.compile(r"^(User|Claude) \(voice\):\s*", re.M)
+VOICE_LINE = re.compile(r"^(User|Claude) \(voice\):\s*", re.M)
 
 
 def last_words(path, since=""):
@@ -303,7 +328,7 @@ def last_words(path, since=""):
             continue
         kind = o.get("type")
         if kind == "system" and o.get("subtype") == "voice_call_talk":
-            m = TALK.search(o.get("content") or "")
+            m = VOICE_LINE.search(o.get("content") or "")
             if m:
                 at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
                 if at >= since and at >= said[m.group(1)][1]:

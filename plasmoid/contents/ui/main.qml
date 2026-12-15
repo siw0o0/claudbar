@@ -119,6 +119,13 @@ PlasmoidItem {
         root.expanded = false;
     }
     function newVoice() { startVoice("--voice " + quote(voiceFolder)); }
+    // A click while it connects gives up: the starter stops looking for the call's button.
+    function cancelVoice() {
+        voiceStarting = false;
+        voiceCommand = "";
+        prevTask = null;
+        launcher.connectSource("pkill -f -- 'open[.]py --voice' ; true");
+    }
     function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
     // Hanging up switches the tile off at once; readings from before the click no longer count.
     property real endedAt: 0
@@ -583,8 +590,8 @@ PlasmoidItem {
                 VoiceHalf {
                     side: mic.side; ink: mic.ink; rounding: mic.radius
                     icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
-                    tip: root.inCall ? T.tr("End the call") : T.tr("New voice conversation")
-                    onClicked: root.voiceStarting ? null : root.inCall ? root.endVoice() : root.newVoice()
+                    tip: root.voiceStarting ? T.tr("Cancel") : root.inCall ? T.tr("End the call") : T.tr("New voice conversation")
+                    onClicked: root.voiceStarting ? root.cancelVoice() : root.inCall ? root.endVoice() : root.newVoice()
                 }
                 Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
                 VoiceHalf {

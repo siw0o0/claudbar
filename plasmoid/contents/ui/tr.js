@@ -49,6 +49,7 @@ var catalogs = {
         "You": "Ty",
         "Recent voice conversations": "Ostatnie rozmowy głosowe",
         "Connecting…": "Łączę…",
+        "Cancel": "Anuluj",
         "Claude is answering…": "Claude odpowiada…",
         "Call on · listening": "Rozmowa · słucham",
         "Call on · Claude is speaking": "Rozmowa · Claude mówi",
