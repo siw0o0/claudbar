@@ -3,7 +3,7 @@
 
 Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
-       open.py --voice <folder>
+       open.py --voice <folder> [--prompt <first message>]
        open.py --voice-resume <CLI session id>
        open.py --follow <folder>
        open.py --end [<folder>]
@@ -206,11 +206,35 @@ def confirm(app, folder):
 START_LOG = os.path.expanduser("~/.cache/claudbar/voice-start.jsonl")
 
 
-def call(folder, before, wait=25.0, dry=False):
-    """After the link: confirm the folder if asked, then press the new session's Talk button: one
-    that was not there before, or whose page changed its title (the window went on to the new
-    session). A button of the session shown before the click is never pressed. What it sees goes
-    to voice-start.jsonl."""
+SEND = re.compile(r"^(send|send message)$", re.I)
+
+
+def document_node(n):
+    for _ in range(80):
+        n = n.get_parent()
+        if n is None or n.get_role() == Atspi_.Role.DOCUMENT_WEB:
+            return n
+    return None
+
+
+def asked(doc, marker):
+    """True once the page shows the first message as sent ("You said: ..."): the session exists."""
+    for n in nodes(doc):
+        try:
+            if n.get_role_name() == "heading" and (n.get_name() or "").startswith("You said:") and marker in (n.get_name() or ""):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def call(folder, before, wait=25.0, dry=False, prompt=""):
+    """After the link: confirm the folder if asked, then start the call in the new session: one
+    whose Talk button was not there before, or whose page changed its title (the window went on to
+    the new session). A button of the session shown before the click is never pressed.
+    With a prompt (the link put it in the prompt box), it is sent first and the call starts once
+    the page shows it: the app makes the session, and so its transcript, only with a first
+    message, and the call's words are written there. What it sees goes to voice-start.jsonl."""
     start = time.monotonic()
     log = open(START_LOG, "w", encoding="utf-8")
 
@@ -218,7 +242,9 @@ def call(folder, before, wait=25.0, dry=False):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
         log.flush()
 
-    note(before=[doc for n, doc in before.values()])
+    note(before=[doc for n, doc in before.values()], prompt=prompt)
+    marker = prompt[:40]
+    sent_in = None  # the page the first message went out on
     seen = None
     while time.monotonic() - start < wait:
         try:
@@ -232,20 +258,45 @@ def call(folder, before, wait=25.0, dry=False):
                 time.sleep(0.5)
                 continue
             found = talk_buttons(app)
-            frames = []
-            for i in range(app.get_child_count()):
-                frame = app.get_child_at_index(i)
-                frames.append([frame.get_name() if frame is not None else None,
-                               [d.get_name() for d in nodes(frame) if d.get_role() == Atspi_.Role.DOCUMENT_WEB]])
             new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
-            what = {"frames": frames, "talk": [doc for n, doc in found.values()], "new": len(new)}
+            what = {"talk": [doc for n, doc in found.values()], "new": len(new), "sent": sent_in is not None}
             if what != seen:
                 note(**what)
                 seen = what
+            if new and dry:
+                print("would press Talk to Claude in", repr(document_of(new[0])))
+                return True
+            if new and prompt and sent_in is None and time.monotonic() - start > 8:
+                # The link did not put the message in (or it would not send): the call starts
+                # anyway, its words then show once Claude Code gets the first request.
+                note(unsent=True)
+                prompt = ""
+            if new and prompt and sent_in is None:
+                doc = document_node(new[0])
+                entry = next((n for n in nodes(doc) if n.get_role() == Atspi_.Role.ENTRY), None) if doc else None
+                typed = text_of(entry) if entry is not None else ""
+                if marker not in typed and entry is not None and entry.get_editable_text_iface() is not None:
+                    Atspi_.EditableText.set_text_contents(entry, prompt)
+                    typed = text_of(entry)
+                send = next((n for n in nodes(doc) if is_button(n) and SEND.match(n.get_name() or "") and showing(n)), None) if doc else None
+                note(typed=typed[:60], send=send is not None)
+                if marker in typed and send is not None and press(send):
+                    sent_in = doc
+                    note(sent=True)
+                time.sleep(0.3)
+                continue
+            if sent_in is not None:
+                # The call starts on the page that shows the first message as sent.
+                for n, doc in found.values():
+                    page = document_node(n)
+                    if page is not None and asked(page, marker):
+                        pressed = press(n)
+                        note(pressed=pressed, doc=doc)
+                        if pressed:
+                            return True
+                time.sleep(0.25)
+                continue
             if new:
-                if dry:
-                    print("would press Talk to Claude in", repr(document_of(new[0])))
-                    return True
                 pressed = press(new[0])
                 note(pressed=pressed, doc=document_of(new[0]))
                 if pressed:
@@ -303,7 +354,7 @@ def plain(text):
 VOICE_LINE = re.compile(r"^(User|Claude) \(voice\):\s*", re.M)
 
 
-def last_words(path, since=""):
+def last_words(path, since="", skip=""):
     """What you and Claude said last in the call. The app writes every utterance of a call to the
     session's transcript as it is said (system entries, subtype voice_call_talk: "User (voice): ..."
     and "Claude (voice): ..."). Without those (an older app), the last prompt the call passed on
@@ -353,6 +404,9 @@ def last_words(path, since=""):
             you = ""
         if claude_at < since:
             claude = ""
+        # The message the widget sent to make the session, and the reply to it, are no talk.
+        if skip and you.startswith(skip):
+            you = claude = ""
     # A reply older than the last thing you said belongs to the question before: Claude is on it.
     if you_at and claude_at and claude_at < you_at:
         claude = ""
@@ -407,9 +461,10 @@ def latest(text, size=320):
 class Words:
     """last_words of the call's transcript, read again only when the file changed."""
 
-    def __init__(self):
+    def __init__(self, skip=""):
         self.key = None
         self.value = ("", "")
+        self.skip = skip
 
     def read(self, folder, since):
         path = transcript(folder)
@@ -422,7 +477,7 @@ class Words:
         key = (path, stat.st_mtime_ns, stat.st_size)
         if key != self.key:
             began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
-            self.key, self.value = key, last_words(path, began)
+            self.key, self.value = key, last_words(path, began, self.skip)
         return self.value
 
 
@@ -493,7 +548,12 @@ def follow(folder="", limit=3 * 3600):
     recording = False
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
-    words = Words()
+    try:
+        with open(VOICE_FILE, encoding="utf-8") as f:
+            first = (json.load(f).get("prompt") or "")[:40]
+    except (OSError, ValueError):
+        first = ""
+    words = Words(first)
 
     def note(**what):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 1), **what), ensure_ascii=False) + "\n")
@@ -633,10 +693,17 @@ def main():
             return
         # A call gets a window of its own: the widget minimizes it, and the call's page stays put
         # whatever the main window shows.
-        open_url("claude://code/new?%sfolder=%s&source=claudbar" % ("window=new&" if voice else "", urllib.parse.quote(folder, safe="")))
+        # With --prompt the link puts a first message in the prompt box; it is sent before the call.
+        prompt = sys.argv[sys.argv.index("--prompt") + 1] if voice and "--prompt" in sys.argv[3:-1] else ""
+        open_url("claude://code/new?%sfolder=%s%s&source=claudbar" % (
+            "window=new&" if voice else "", urllib.parse.quote(folder, safe=""),
+            "&q=" + urllib.parse.quote(prompt, safe="") if prompt else ""))
         if voice:
+            if prompt:
+                with open(VOICE_FILE, "w", encoding="utf-8") as f:
+                    json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt}, f, ensure_ascii=False)
             sys.stdout.flush()
-            print("called" if Atspi_ and call(folder, before) else "no-call")
+            print("called" if Atspi_ and call(folder, before, wait=45.0 if prompt else 25.0, prompt=prompt) else "no-call")
         return
     if sys.argv[1:2] == ["--voice-resume"]:
         # Back to a voice conversation: its chat opens and a new call starts in it.

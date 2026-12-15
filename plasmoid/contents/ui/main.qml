@@ -118,7 +118,12 @@ PlasmoidItem {
         launcher.connectSource(voiceCommand);
         root.expanded = false;
     }
-    function newVoice() { startVoice("--voice " + quote(voiceFolder)); }
+    // The first message makes the session (and its transcript, where the call's words go) before
+    // the call starts; the bubble leaves it and its reply out.
+    function newVoice() {
+        var first = T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm"));
+        startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(first));
+    }
     // A click while it connects gives up: the starter stops looking for the call's button.
     function cancelVoice() {
         voiceStarting = false;

@@ -50,6 +50,7 @@ var catalogs = {
         "Recent voice conversations": "Ostatnie rozmowy głosowe",
         "Connecting…": "Łączę…",
         "Cancel": "Anuluj",
+        "%1 · %2. Reply with one word: ready.": "%1 · %2. Odpowiedz jednym słowem: gotowe.",
         "Claude is answering…": "Claude odpowiada…",
         "Call on · listening": "Rozmowa · słucham",
         "Call on · Claude is speaking": "Rozmowa · Claude mówi",
