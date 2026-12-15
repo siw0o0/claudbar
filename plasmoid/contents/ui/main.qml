@@ -93,33 +93,16 @@ PlasmoidItem {
     readonly property var recentVoices: files.filter(s => s.project === voiceName && (s.title || s.cost))
         .sort((a, b) => b.at - a.at).slice(0, 3)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
-    // The call runs in the background, in a window of its own: once it has started, Claude windows
-    // that were not there before the click are minimized and the window in front before it comes
-    // back. Only a call that did not start leaves its window in front, for a click by hand.
+    // The call runs in a window of its own (window=new): once it has started, the window in front
+    // before the click comes back over it. Only a call that did not start leaves its window in
+    // front, for a click by hand.
     property var prevTask: null
-    property var claudeBefore: []
-    function claudeWindows() {
-        var out = [];
-        for (var i = 0; i < tasks.count; i++) {
-            var app = String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.AppId) || "");
-            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude")
-                out.push(String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.WinIdList) || i));
-        }
-        return out;
-    }
     function rememberWindows() {
         prevTask = tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
-        claudeBefore = claudeWindows();
     }
+    // The call's window is never minimized: the app ends a call whose page goes out of view. It
+    // only goes behind the window that was in front before the click.
     function restoreWindows() {
-        for (var i = 0; i < tasks.count; i++) {
-            var idx = tasks.index(i, 0);
-            var app = String(tasks.data(idx, TaskManager.AbstractTasksModel.AppId) || "");
-            if (!(app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude")) continue;
-            var id = String(tasks.data(idx, TaskManager.AbstractTasksModel.WinIdList) || i);
-            if (claudeBefore.indexOf(id) < 0 && !tasks.data(idx, TaskManager.AbstractTasksModel.IsMinimized))
-                tasks.requestToggleMinimized(idx);
-        }
         if (prevTask && prevTask.valid) tasks.requestActivate(prevTask);
         prevTask = null;
     }
