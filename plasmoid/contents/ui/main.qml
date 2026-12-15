@@ -687,6 +687,7 @@ PlasmoidItem {
                             id: bubbleState
                             text: root.voiceStarting ? T.tr("Connecting…")
                                 : root.call && root.call.you && !root.call.claude ? T.tr("Claude is answering…") : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
+                                : root.call.state === "speaking" ? T.tr("Call on · Claude is speaking")
                                 : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
                             visible: text !== ""
                             color: "#e8896b"

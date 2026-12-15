@@ -51,6 +51,7 @@ var catalogs = {
         "Connecting…": "Łączę…",
         "Claude is answering…": "Claude odpowiada…",
         "Call on · listening": "Rozmowa · słucham",
+        "Call on · Claude is speaking": "Rozmowa · Claude mówi",
         "Call on · microphone off": "Rozmowa · mikrofon wyłączony",
         "The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.": "Rozmowa nie zaczęła się sama: kliknij Talk to Claude. Żeby zaczynała się sama, uruchamiaj Claude z --force-renderer-accessibility.",
         "Where voice conversations start; the app's sidebar lists them under its name. Empty: %1": "Gdzie zaczynają się rozmowy głosowe; pasek boczny aplikacji grupuje je pod jego nazwą. Puste: %1"
