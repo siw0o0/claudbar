@@ -4,6 +4,9 @@
 Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
        open.py --voice <folder>
+       open.py --voice-resume <CLI session id>
+       open.py --follow [--debug]
+       open.py --end
 
 With --new it starts a new Code session in that folder (made if missing): the panel's voice button
 uses one folder for its conversations, so the app's sidebar lists them together under its name.
@@ -11,6 +14,9 @@ With --voice it then starts a voice call in it: it finds the app's "Talk to Clau
 the desktop's accessibility bus (AT-SPI) and presses it, with no pointer or keys involved. That
 needs the app started with --force-renderer-accessibility: without it Chromium shows no buttons
 there, and the session only opens ("no-call" is printed).
+With --follow it watches the call from the same bus and writes its state and latest line of text
+to ~/.cache/claudbar/sessions/voice-call.json for the panel's bubble, until the call ends; --debug
+also logs what changed on the call's page to ~/.cache/claudbar/voice-debug.jsonl. --end hangs up.
 
 With --unless-shown (Claude's window is in front) it prints "shown" and opens nothing when the
 app already shows that chat: the one it focused last.
@@ -171,10 +177,11 @@ def document_of(n):
     return ""
 
 
-def buttons(app, pattern):
+def buttons(app, pattern, on_screen=True):
+    """Buttons named by pattern; on_screen=False also finds them in a minimized window."""
     for frame_index in range(app.get_child_count()):
         for n in nodes(app.get_child_at_index(frame_index)):
-            if is_button(n) and pattern.match(n.get_name() or "") and showing(n):
+            if is_button(n) and pattern.match(n.get_name() or "") and (not on_screen or showing(n)):
                 yield n
 
 
@@ -207,7 +214,7 @@ def call(folder, before, wait=25.0, dry=False):
         if app is None:
             time.sleep(0.5)
             continue
-        if not dry and confirm(app, folder):
+        if not dry and folder and confirm(app, folder):
             time.sleep(0.5)
             continue
         found = talk_buttons(app)
@@ -225,11 +232,114 @@ def call(folder, before, wait=25.0, dry=False):
     return False
 
 
+END = re.compile(r"^(end call|hang up|leave call)$", re.I)
+STATE = re.compile(r"^(listening|speaking|thinking|connecting|muted|reconnecting|working)\b", re.I)
+CALL_FILE = os.path.expanduser("~/.cache/claudbar/sessions/voice-call.json")
+DEBUG_FILE = os.path.expanduser("~/.cache/claudbar/voice-debug.jsonl")
+
+
+def lines_of(doc):
+    """The page's text in order: (role, text) for every node that holds words."""
+    out = []
+    for n in nodes(doc):
+        try:
+            role = n.get_role_name()
+        except Exception:
+            continue
+        if is_button(n):
+            out.append(("button", n.get_name() or ""))
+            continue
+        t = text_of(n).strip() if role in ("static", "paragraph", "heading", "label", "status", "log", "alert") else ""
+        if t and t != "\n":
+            out.append((role, t))
+    return out
+
+
+def write_call(state):
+    state["voice"] = True
+    state["at"] = int(time.time() * 1000)
+    tmp = CALL_FILE + ".tmp"
+    os.makedirs(os.path.dirname(CALL_FILE), exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(tmp, CALL_FILE)
+
+
+def follow(debug=False, limit=3 * 3600):
+    """Writes the call's state and newest line until it ends (no End call button for 3 s)."""
+    start = time.monotonic()
+    seen_at = None
+    base = None
+    last = None
+    written = 0
+    logged = []
+    log = open(DEBUG_FILE, "w", encoding="utf-8") if debug else None
+    while time.monotonic() - start < limit:
+        app = claude_app(Atspi_)
+        end_button = next(buttons(app, END, on_screen=False), None) if app else None
+        now = time.monotonic()
+        if end_button is None:
+            if (seen_at is not None and now - seen_at > 3) or (seen_at is None and now - start > 30):
+                break
+            time.sleep(0.4)
+            continue
+        seen_at = now
+        doc = end_button
+        while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
+            doc = doc.get_parent()
+        lines = lines_of(doc) if doc is not None else []
+        if base is None:
+            base = set(lines)
+        # Near the End call button: what the call is doing (listening, speaking...).
+        state = ""
+        box = end_button
+        for _ in range(4):
+            box = box.get_parent() if box is not None else None
+            if box is None:
+                break
+            for role, text in lines_of(box):
+                if STATE.match(text):
+                    state = text
+                    break
+            if state:
+                break
+        fresh = [t for role, t in lines if (role, t) not in base and role != "button" and len(t) > 1]
+        text = fresh[-1] if fresh else ""
+        current = {"active": True, "state": state, "text": text}
+        # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
+        if current != last or now - written > 10:
+            write_call(current)
+            last, written = current, now
+        if log is not None:
+            added = [l for l in lines if l not in logged]
+            if added:
+                log.write(json.dumps({"t": round(now - start, 1), "state": state, "added": added[-40:]}, ensure_ascii=False) + "\n")
+                log.flush()
+            logged = lines
+        time.sleep(0.4)
+    write_call({"active": False, "state": "", "text": ""})
+
+
+def end_call():
+    app = claude_app(Atspi_)
+    b = next(buttons(app, END, on_screen=False), None) if app else None
+    return bool(b is not None and press(b))
+
+
 Atspi_ = None
 
 
 def main():
     global Atspi_
+    if sys.argv[1:2] == ["--follow"]:
+        Atspi_ = atspi()
+        if Atspi_:
+            follow(debug="--debug" in sys.argv[2:])
+        return
+    if sys.argv[1:2] == ["--end"]:
+        Atspi_ = atspi()
+        print("ended" if Atspi_ and end_call() else "")
+        return
     if sys.argv[1:2] in (["--new"], ["--voice"]):
         folder = os.path.abspath(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 else ""
         if not folder:
@@ -247,6 +357,19 @@ def main():
         if voice:
             sys.stdout.flush()
             print("called" if Atspi_ and call(folder, before) else "no-call")
+        return
+    if sys.argv[1:2] == ["--voice-resume"]:
+        # Back to a voice conversation: its chat opens and a new call starts in it.
+        cli_id = sys.argv[2] if len(sys.argv) > 2 else ""
+        session = local_id(cli_id) if re.fullmatch(r"[0-9a-f-]{36}", cli_id) else None
+        if session is None:
+            return
+        Atspi_ = atspi()
+        app = claude_app(Atspi_) if Atspi_ else None
+        before = talk_buttons(app) if app else {}
+        open_url("claude://code/continue?session=%s&source=claudbar" % session)
+        sys.stdout.flush()
+        print("called" if Atspi_ and call("", before) else "no-call")
         return
     cli_id = sys.argv[1] if len(sys.argv) > 1 else ""
     if not re.fullmatch(r"[0-9a-f-]{36}", cli_id):

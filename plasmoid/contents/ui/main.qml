@@ -90,14 +90,48 @@ PlasmoidItem {
     readonly property var lastVoice: files.filter(s => s.project === voiceName && (s.title || s.cost) && now - s.at < 10800000)
         .reduce((best, s) => !best || s.at > best.at ? s : best, null)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
-    function newVoice() {
-        var url = "claude://code/new?folder=" + encodeURIComponent(voiceFolder) + "&source=claudbar";
-        launcher.connectSource("if command -v python3 >/dev/null; then python3 -I " + quote(openScript) + " --voice " + quote(voiceFolder) + "; else "
-            + "mkdir -p " + quote(voiceFolder) + " && xdg-open " + quote(url) + " && echo opened; fi; true");
-        root.expanded = false;
-        // The window comes forward at once; the call starts in it a moment later.
-        if (running) raiseClaude();
+    // The call runs in the background: the window in front before the click comes back once the
+    // call has started, and Claude goes back to being minimized (or is minimized when it was not
+    // open). Only a call that did not start leaves Claude in front, for a click by hand.
+    property var prevTask: null
+    property bool claudeWasHidden: true
+    function claudeRow() {
+        for (var i = 0; i < tasks.count; i++) {
+            var app = String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.AppId) || "");
+            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude") return i;
+        }
+        return -1;
     }
+    function rememberWindows() {
+        var row = claudeRow();
+        prevTask = claudeInFront() || tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
+        claudeWasHidden = row < 0 || !!tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized);
+    }
+    function restoreWindows() {
+        if (!prevTask) return;  // Claude was in front: it stays, showing the call
+        var row = claudeRow();
+        if (claudeWasHidden && row >= 0 && !tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized))
+            tasks.requestToggleMinimized(tasks.index(row, 0));
+        if (prevTask.valid) tasks.requestActivate(prevTask);
+        prevTask = null;
+    }
+    readonly property string py: "python3 -I " + quote(openScript)
+    property string voiceCommand: ""
+    function startVoice(args) {
+        rememberWindows();
+        voiceCommand = py + " " + args + "; true";
+        launcher.connectSource(voiceCommand);
+        root.expanded = false;
+    }
+    function newVoice() { startVoice("--voice " + quote(voiceFolder)); }
+    function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
+    function endVoice() { launcher.connectSource(py + " --end; true"); }
+    // The call as the follower last wrote it: active, state, newest line of text.
+    property var call: null
+    readonly property bool inCall: !!call && call.active && now - call.at < 30000
+    // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
+    P5Support.DataSource { id: follower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
+    function followCall() { follower.connectSource(py + " --follow --debug; true"); }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
     // The bar has room for the title's first words only; the list shows all of it.
@@ -195,7 +229,7 @@ PlasmoidItem {
     }
     Timer {
         // Often while Claude runs, rarely otherwise (only to catch a terminal session).
-        interval: root.running ? 1500 : 10000
+        interval: root.inCall ? 400 : root.running ? 1500 : 10000
         repeat: true; running: true; triggeredOnStart: true
         onTriggered: { folder.folder = ""; folder.folder = "file://" + root.dir + "/sessions"; }
     }
@@ -211,12 +245,12 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             if (!source.startsWith("awk")) return;
-            var files = [], usage = root.usage, torn = false;
+            var files = [], usage = root.usage, call = root.call, torn = false;
             String(data["stdout"]).split("\n").forEach(line => {
                 if (!line) return;
                 try {
                     var o = JSON.parse(line);
-                    if (o.limits) usage = o; else if (o.id) files.push(o);
+                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.id) files.push(o);
                 } catch (e) { torn = true; }
             });
             // A file caught halfway through a write: its session keeps the last reading, and the
@@ -228,6 +262,7 @@ PlasmoidItem {
             root.announce(files);
             root.files = files;
             root.usage = usage;
+            root.call = call;
             root.now = Date.now();
         }
     }
@@ -240,9 +275,21 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (source, data) => {
             disconnectSource(source);
-            var opened = String(data["stdout"]).indexOf("opened") >= 0;
-            if (String(data["stdout"]).indexOf("no-call") >= 0)
-                note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
+            var out = String(data["stdout"]);
+            var opened = out.indexOf("opened") >= 0;
+            if (source === root.voiceCommand) {
+                root.voiceCommand = "";
+                if (out.indexOf("called") >= 0) {
+                    root.restoreWindows();
+                    root.followCall();
+                    reread.restart();
+                } else {
+                    root.prevTask = null;
+                    root.raiseClaude();
+                    note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
+                }
+                return;
+            }
             if (opened) root.raiseClaude();
             // A click on the panel that opened no chat shows the list instead: a terminal session,
             // a session the app no longer has, or the chat Claude already shows ("shown").
@@ -514,12 +561,19 @@ PlasmoidItem {
             width: visible ? side * (two ? 2 : 1) : 0
             radius: root.tiles ? 12 : root.claude ? 10 : 8
             color: root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
+            // During a call the tile breathes, and a click hangs up.
+            SequentialAnimation on opacity {
+                running: root.inCall; loops: Animation.Infinite
+                alwaysRunToEnd: true
+                NumberAnimation { to: 0.6; duration: 900; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+            }
             Row {
                 VoiceHalf {
                     side: mic.side; ink: mic.ink; rounding: mic.radius
-                    icon: "audio-input-microphone-symbolic"
-                    tip: T.tr("New voice conversation") + "\n" + T.tr("Starts the call by itself")
-                    onClicked: root.newVoice()
+                    icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
+                    tip: root.inCall ? T.tr("End the call") : T.tr("New voice conversation")
+                    onClicked: root.inCall ? root.endVoice() : root.newVoice()
                 }
                 Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
                 VoiceHalf {
@@ -528,7 +582,49 @@ PlasmoidItem {
                     width: mic.side - 1
                     icon: "view-history-symbolic"
                     tip: mic.two ? T.tr("Back to the last voice conversation") + ":\n" + root.fullNameOf(root.lastVoice) : ""
-                    onClicked: if (mic.two) root.openChat(root.lastVoice.id)
+                    onClicked: if (mic.two) root.resumeVoice(root.lastVoice.id)
+                }
+            }
+
+            // The call's words in a see-through bubble above the tile; it takes no clicks or focus.
+            PlasmaCore.Dialog {
+                id: bubble
+                visualParent: mic
+                location: Plasmoid.location
+                type: PlasmaCore.Dialog.Notification
+                flags: Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+                backgroundHints: PlasmaCore.Dialog.NoBackground
+                outputOnly: true
+                hideOnWindowDeactivate: false
+                visible: root.inCall && (bubbleText.text !== "" || bubbleState.text !== "")
+                mainItem: Rectangle {
+                    width: Math.min(Kirigami.Units.gridUnit * 28, Math.max(bubbleText.implicitWidth, bubbleState.implicitWidth) + 32)
+                    height: bubbleColumn.implicitHeight + 24
+                    radius: 16
+                    color: Qt.rgba(0.08, 0.075, 0.07, 0.72)
+                    Column {
+                        id: bubbleColumn
+                        anchors.fill: parent; anchors.margins: 12; anchors.leftMargin: 16; anchors.rightMargin: 16
+                        spacing: 4
+                        PlasmaComponents3.Label {
+                            id: bubbleState
+                            text: root.call && root.call.state ? root.call.state : ""
+                            visible: text !== ""
+                            color: "#d97757"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                        }
+                        PlasmaComponents3.Label {
+                            id: bubbleText
+                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 28 - 32)
+                            text: root.call && root.call.text ? root.call.text : ""
+                            visible: text !== ""
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 4
+                            elide: Text.ElideLeft
+                            color: "#f6eedc"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+                        }
+                    }
                 }
             }
         }

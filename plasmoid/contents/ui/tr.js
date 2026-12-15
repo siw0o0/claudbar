@@ -45,7 +45,7 @@ var catalogs = {
         "Microphone button that starts a new voice conversation": "Przycisk mikrofonu, który zaczyna nową rozmowę głosową",
         "Folder": "Folder",
         "New voice conversation": "Nowa rozmowa głosowa",
-        "Starts the call by itself": "Sam zaczyna rozmowę",
+        "End the call": "Zakończ rozmowę",
         "The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.": "Rozmowa nie zaczęła się sama: kliknij Talk to Claude. Żeby zaczynała się sama, uruchamiaj Claude z --force-renderer-accessibility.",
         "Back to the last voice conversation": "Wróć do ostatniej rozmowy głosowej",
         "Where voice conversations start; the app's sidebar lists them under its name. Empty: %1": "Gdzie zaczynają się rozmowy głosowe; pasek boczny aplikacji grupuje je pod jego nazwą. Puste: %1"
