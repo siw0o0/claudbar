@@ -129,10 +129,10 @@ def texts(o):
     for n in nodes(o):
         try:
             out.append(n.get_name() or "")
-            if n.get_role() in (Atspi_.Role.LABEL, Atspi_.Role.STATIC, Atspi_.Role.PARAGRAPH, Atspi_.Role.TEXT):
-                t = n.get_text_iface()
-                if t is not None:
-                    out.append(t.get_text(0, -1))
+            # The path may sit in any element (a code block, a plain section), so every text counts.
+            t = n.get_text_iface()
+            if t is not None:
+                out.append(t.get_text(0, -1))
         except Exception:
             continue
     return " ".join(out)
