@@ -30,10 +30,7 @@ import glob
 import json
 import os
 import re
-import base64
 import socket
-import struct
-import urllib.request
 import subprocess
 import sys
 import time
@@ -278,15 +275,25 @@ def plain(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def last_words(path):
-    """What you said last (the call passes it to the session as a prompt) and Claude's last reply."""
+TALK = re.compile(r"^(User|Claude) \(voice\):\s*", re.M)
+
+
+def last_words(path, since=""):
+    """What you and Claude said last in the call. The app writes every utterance of a call to the
+    session's transcript as it is said (system entries, subtype voice_call_talk: "User (voice): ..."
+    and "Claude (voice): ..."). Without those (an older app), the last prompt the call passed on
+    and Claude's last reply in the session. Only what was said from `since` on (an ISO time in UTC)
+    counts: a call that goes back to an older conversation starts with an empty bubble."""
     you = claude = ""
     you_at = claude_at = ""
+    said = {"User": ("", ""), "Claude": ("", "")}
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 400000))
-            tail = f.read().decode("utf-8", "replace").splitlines()[1:]
+            start = max(0, f.tell() - 400000)
+            f.seek(start)
+            # Read from the middle of the file, the first line is cut: it is left out.
+            tail = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
     except OSError:
         return "", ""
     for line in tail:
@@ -295,6 +302,13 @@ def last_words(path):
         except ValueError:
             continue
         kind = o.get("type")
+        if kind == "system" and o.get("subtype") == "voice_call_talk":
+            m = TALK.search(o.get("content") or "")
+            if m:
+                at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
+                if at >= since and at >= said[m.group(1)][1]:
+                    said[m.group(1)] = (o["content"][m.end():].strip(), at)
+            continue
         if kind == "last-prompt" and o.get("lastPrompt"):
             you = o["lastPrompt"]
         elif kind == "user" and not o.get("isMeta"):
@@ -307,10 +321,17 @@ def last_words(path):
             if any(t.strip() for t in parts):
                 claude = plain(" ".join(parts))
                 claude_at = o.get("timestamp") or claude_at
+    if said["User"][0] or said["Claude"][0]:
+        (you, you_at), (claude, claude_at) = said["User"], said["Claude"]
+    else:
+        if you_at < since:
+            you = ""
+        if claude_at < since:
+            claude = ""
     # A reply older than the last thing you said belongs to the question before: Claude is on it.
     if you_at and claude_at and claude_at < you_at:
         claude = ""
-    return plain(you), claude
+    return plain(you), plain(claude)
 
 
 def page_words(doc):
@@ -358,177 +379,26 @@ def latest(text, size=320):
     return "…" + cut[cut.find(" ") + 1:] if " " in cut else "…" + cut
 
 
-# The app's own page, read over Chromium's debugging port when Claude runs with
-# --remote-debugging-port (on 127.0.0.1 only): the call's live caption is on the page but hidden
-# from the accessibility bus.
-CDP_PORT = int(os.environ.get("CLAUDBAR_CDP_PORT", "9333"))
-CDP_DUMP = os.path.expanduser("~/.cache/claudbar/cdp-dump.jsonl")
-
-CALL_PAGE = r"""
-(() => {
-  const label = el => (el.getAttribute('aria-label') || el.innerText || '').trim();
-  const end = [...document.querySelectorAll('button')].find(b => /^end call$/i.test(label(b)));
-  if (!end) return null;
-  // The prompt's placeholder says who talks: Listening... (you) or Claude is speaking...
-  let state = '';
-  for (const el of document.querySelectorAll('[data-placeholder],[placeholder],[aria-placeholder]')) {
-    const p = el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
-    if (/listening|speaking|thinking|connecting|working|muted|paused/i.test(p)) { state = p; break; }
-  }
-  // The live caption: visible text hidden from screen readers, in the voice panel or above the prompt.
-  const seen = new Set(), parts = [];
-  for (const el of document.querySelectorAll('[aria-hidden="true"], [aria-label="Voice mode"]')) {
-    if (el.closest('nav, aside, button, [role="navigation"]')) continue;
-    const t = (el.innerText || '').trim();
-    if (!t || seen.has(t) || el.offsetParent === null) continue;
-    if ([...seen].some(s => s.includes(t))) continue;
-    seen.add(t); parts.push(t);
-  }
-  const out = {state, parts};
-  if (DUMP) {
-    const panel = document.querySelector('[aria-label="Voice mode"]');
-    const box = end.closest('form') || end.parentElement.parentElement.parentElement;
-    out.panel = panel ? panel.outerHTML.slice(0, 15000) : '';
-    out.around = (box && box.parentElement ? box.parentElement.parentElement || box.parentElement : box).outerHTML.slice(0, 30000);
-  }
-  return out;
-})()
-"""
-
-
-END_CLICK = r"""
-(() => {
-  const b = [...document.querySelectorAll('button')].find(b => /^end call$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()));
-  if (!b) return false;
-  b.click();
-  return true;
-})()
-"""
-
-
-class WebSocket:
-    """A small WebSocket client (RFC 6455) for the debugging port: text frames only."""
-
-    def __init__(self, url, timeout=2.0):
-        host, _, path = url[len("ws://"):].partition("/")
-        name, _, port = host.partition(":")
-        self.sock = socket.create_connection((name, int(port or 80)), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode()
-        self.sock.sendall(("GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                           "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (path, host, key)).encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise OSError("closed during handshake")
-            head += chunk
-        if b" 101 " not in head.split(b"\r\n", 1)[0]:
-            raise OSError("no upgrade: %r" % head[:80])
-        self.buffer = head.split(b"\r\n\r\n", 1)[1]
-
-    def _read(self, n):
-        while len(self.buffer) < n:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise OSError("closed")
-            self.buffer += chunk
-        data, self.buffer = self.buffer[:n], self.buffer[n:]
-        return data
-
-    def send(self, text):
-        data = text.encode()
-        mask = os.urandom(4)
-        n = len(data)
-        head = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else
-                                struct.pack("!BH", 0x80 | 126, n) if n < 65536 else struct.pack("!BQ", 0x80 | 127, n))
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
-
-    def recv(self):
-        message = b""
-        while True:
-            first, second = self._read(2)
-            n = second & 0x7F
-            if n == 126:
-                n = struct.unpack("!H", self._read(2))[0]
-            elif n == 127:
-                n = struct.unpack("!Q", self._read(8))[0]
-            if second & 0x80:
-                mask = self._read(4)
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(n)))
-            else:
-                payload = self._read(n)
-            opcode = first & 0x0F
-            if opcode == 8:
-                raise OSError("closed")
-            if opcode == 9:
-                continue
-            message += payload
-            if first & 0x80 and opcode in (0, 1, 2):
-                return message.decode("utf-8", "replace")
-
-    def close(self):
-        try:
-            self.sock.sendall(bytes([0x88, 0x80]) + os.urandom(4))
-        except OSError:
-            pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-
-def cdp_pages():
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % CDP_PORT, timeout=1) as r:
-            return [t for t in json.load(r) if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
-    except (OSError, ValueError):
-        return None
-
-
-def cdp_eval(page, expression, timeout=2.0):
-    ws = WebSocket(page["webSocketDebuggerUrl"], timeout)
-    try:
-        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
-                            "params": {"expression": expression, "returnByValue": True}}))
-        while True:
-            reply = json.loads(ws.recv())
-            if reply.get("id") == 1:
-                return ((reply.get("result") or {}).get("result") or {}).get("value")
-    finally:
-        ws.close()
-
-
-class CallPage:
-    """The page that holds the call, found once and kept while it answers."""
+class Words:
+    """last_words of the call's transcript, read again only when the file changed."""
 
     def __init__(self):
-        self.page = None
-        self.dumped = 0
+        self.key = None
+        self.value = ("", "")
 
-    def read(self, dump=False):
-        """The call as the page shows it, {state, parts}; None when no page holds a call;
-        False when the debugging port is not there."""
-        expression = CALL_PAGE.replace("DUMP", "true" if dump else "false")
-        if self.page is not None:
-            try:
-                value = cdp_eval(self.page, expression)
-                if value:
-                    return value
-            except (OSError, ValueError):
-                pass
-            self.page = None
-        pages = cdp_pages()
-        if pages is None:
-            return False
-        for page in pages:
-            try:
-                value = cdp_eval(page, expression)
-            except (OSError, ValueError):
-                continue
-            if value:
-                self.page = page
-                return value
-        return None
+    def read(self, folder, since):
+        path = transcript(folder)
+        try:
+            stat = os.stat(path) if path else None
+        except OSError:
+            stat = None
+        if stat is None or stat.st_mtime < since - 5:
+            return "", ""
+        key = (path, stat.st_mtime_ns, stat.st_size)
+        if key != self.key:
+            began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
+            self.key, self.value = key, last_words(path, began)
+        return self.value
 
 
 def write_call(state):
@@ -598,10 +468,7 @@ def follow(folder="", limit=3 * 3600):
     recording = False
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
-    page = CallPage()
-    dumps = open(CDP_DUMP, "w", encoding="utf-8")
-    dumped_at = -100.0
-    heard = {"you": "", "claude": ""}
+    words = Words()
 
     def note(**what):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 1), **what), ensure_ascii=False) + "\n")
@@ -610,32 +477,6 @@ def follow(folder="", limit=3 * 3600):
     while time.monotonic() - start < limit:
         now = time.monotonic()
         try:
-            # The page itself, when the debugging port is there: the surest sign of the call, its
-            # state (who talks) and the live caption. A sample of its HTML goes to cdp-dump.jsonl
-            # every 10 s, to tune the reading.
-            dump = now - dumped_at > 10
-            live = page.read(dump=dump)
-            if live:
-                if dump:
-                    dumps.write(json.dumps(dict(t=round(now - start, 1), **live), ensure_ascii=False) + "\n")
-                    dumps.flush()
-                    dumped_at = now
-                said = re.sub(r"\s+", " ", " ".join(live.get("parts") or [])).strip()
-                speaking = bool(re.search(r"speaking", live.get("state") or "", re.I))
-                if said:
-                    heard["claude" if speaking else "you"] = said
-                what = {"page": True, "state": live.get("state"), "said": said[:80]}
-                if what != seen:
-                    note(**what)
-                    seen = what
-                on_at = now
-                current = {"active": True, "state": "speaking" if speaking else "live",
-                           "you": latest(heard["you"], 200), "claude": latest(heard["claude"])}
-                if current != last or now - written > 10:
-                    write_call(dict(current))
-                    last, written = current, now
-                time.sleep(0.15)
-                continue
             app = claude_app(Atspi_)
             end_button = next(buttons(app, END, on_screen=False), None) if app else None
             if now - heard_at >= 1:
@@ -661,14 +502,11 @@ def follow(folder="", limit=3 * 3600):
             else:
                 time.sleep(0.25)
                 continue
-            # The words as the call's page shows them, as soon as they are there; with the window on
-            # another session, from the session's transcript (written once a message is whole).
-            you = claude = ""
-            if end_button is not None and doc is not None:
+            # The words from the session's transcript, where the app writes each utterance of the
+            # call as it is said; the page's last messages when the transcript has none yet.
+            you, claude = words.read(folder, started_at)
+            if not you and not claude and end_button is not None and doc is not None:
                 you, claude = page_words(doc)
-            if not you and not claude:
-                path = transcript(folder)
-                you, claude = last_words(path) if path and os.path.getmtime(path) > started_at - 5 else ("", "")
             current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude)}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
@@ -712,14 +550,6 @@ def kwin(script):
 def end_call(folder=""):
     """Presses End call. With the window minimized the app may not show the button: the window
     comes back unfocused for the moment it takes, then goes back down."""
-    # Over the debugging port: a click on the page's End call button.
-    pages = cdp_pages() or []
-    for page_ in pages:
-        try:
-            if cdp_eval(page_, END_CLICK):
-                return True
-        except (OSError, ValueError):
-            continue
     app = claude_app(Atspi_)
     b = next(buttons(app, END, on_screen=False), None) if app else None
     if b is not None and press(b):
