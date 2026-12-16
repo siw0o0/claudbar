@@ -78,223 +78,6 @@ PlasmoidItem {
     readonly property bool compactMode: Plasmoid.configuration.compact || small
     readonly property real cost: sessions.reduce((sum, s) => sum + (s.cost || 0), 0)
 
-    // Voice: a microphone button at the bar's left starts a new Code session in one folder kept for
-    // voice conversations, so the app's sidebar lists them together under the folder's name, and
-    // starts a voice call in it: open.py presses the app's "Talk to Claude" button over the
-    // accessibility bus (the app has to run with --force-renderer-accessibility; without it the
-    // session only opens). After a recent voice conversation the button grows a second half that
-    // goes back to it.
-    readonly property bool voice: Plasmoid.configuration.voice
-    readonly property string voiceFolder: (Plasmoid.configuration.voiceFolder || home + "/" + T.tr("Voice conversations")).replace(/^~(?=\/|$)/, home).replace(/\/+$/, "")
-    readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
-    function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
-    // The call runs in a window of its own (window=new): once it has started, the window in front
-    // before the click comes back over it. Only a call that did not start leaves its window in
-    // front, for a click by hand.
-    property var prevTask: null
-    // A minimized Claude window shows no page (it does not render), so the call could neither
-    // start nor last: it is restored first, stays behind the other windows during the call and is
-    // minimized again once the follower is done.
-    property bool claudeWasMinimized: false
-    function claudeRow() {
-        for (var i = 0; i < tasks.count; i++) {
-            var app = String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.AppId) || "");
-            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude") return i;
-        }
-        return -1;
-    }
-    function rememberWindows() {
-        prevTask = tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
-        var row = claudeRow();
-        claudeWasMinimized = row >= 0 && !!tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized);
-    }
-    // open.py puts Claude's window below the others (and back from minimized) for the call;
-    // afterwards it comes back among them, minimized again if it was.
-    // After a call Claude's window waits below the others, ready for the next one; a window you
-    // had minimized is minimized again (a call from it then takes ~1 s longer to wake it).
-    // Claude's window is never brought back from minimized outside a warm-up or a call.
-    function hideClaudeAgain() {
-        windower.connectSource(py + (claudeWasMinimized ? " --hide-claude --minimize" : " --ready") + "; true # " + Date.now());
-        claudeWasMinimized = false;
-    }
-    P5Support.DataSource { id: windower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
-    // The call's window is never minimized: the app ends a call whose page goes out of view. It
-    // only goes behind the window that was in front before the click.
-    function restoreWindows() {
-        if (prevTask && prevTask.valid) tasks.requestActivate(prevTask);
-        prevTask = null;
-    }
-    readonly property string py: "python3 -I " + quote(openScript)
-    property string voiceCommand: ""
-    // From the click until the call is up (or failed) the tile already shows it as switched on.
-    property bool voiceStarting: false
-    Timer { interval: 35000; running: root.voiceStarting; onTriggered: root.voiceStarting = false }
-    // The pointer on the tile gets the call's page ready (open.py --warm: Claude's window below
-    // the others, on the voice conversation), so a click only presses Talk to Claude. Not while
-    // Claude's window is in use. Without a click within 4 s it goes back (open.py --cool).
-    property bool warmed: false
-    // The pointer on the bar (any of its tiles) or the microphone: switching the hidden window to the
-    // conversation takes the app ~1 s, so it starts before the pointer gets to the tile.
-    property bool micHover: false
-    property bool barHover: false
-    function hoverPart(which, inside) {
-        if (which === "mic") micHover = inside; else barHover = inside;
-        hoverMic(micHover || barHover);
-    }
-    // You bringing Claude up during a warm-up: it goes back to the session it showed at once.
-    // The main window shows the call's session while the call lasts (the app ends a call whose page
-    // goes out of view); once the call is over it goes back to the session it showed before.
-    Connections {
-        target: tasks
-        function onActiveTaskChanged() {
-            if (root.warmed && !root.voiceStarting && !root.inCall && root.claudeInFront()) coolDown.triggered();
-        }
-    }
-    // Only a pointer that stays a moment: passing over on the way elsewhere is no hover.
-    function hoverMic(inside) {
-        if (cliVoice) return;  // the voice host needs no warm-up of Claude's window
-        if (inside) {
-            coolDown.stop();
-            warmDelay.restart();
-        } else {
-            warmDelay.stop();
-            if (warmed && !inCall && !voiceStarting) coolDown.restart();
-        }
-    }
-    Timer {
-        id: warmDelay
-        interval: 150
-        onTriggered: {
-            if (root.warmed || root.inCall || root.voiceStarting || root.claudeInFront() || root.claudeRow() < 0) return;
-            root.rememberWindows();
-            root.warmed = true;
-            warmer.connectSource(root.py + " --warm " + root.quote(root.voiceFolder) + "; true # " + Date.now());
-        }
-    }
-    // Anything else that brings Claude up (a session opened from the bar) ends a warm-up first.
-    // goBack: the window shows again the session it showed (nothing else opens a chat in it).
-    function dropWarm(goBack) {
-        warmDelay.stop();
-        if (!warmed) return;
-        warmed = false;
-        coolDown.stop();
-        claudeWasMinimized = false;
-        windower.connectSource(py + (goBack ? " --cool" : " --hide-claude") + "; true # " + Date.now());
-    }
-    Timer {
-        id: coolDown
-        interval: 4000
-        onTriggered: {
-            if (!root.warmed || root.inCall || root.voiceStarting) return;
-            root.warmed = false;
-            // A window you had minimized goes back to minimized (unless you brought it up).
-            warmer.connectSource(root.py + " --cool" + (root.claudeWasMinimized ? " --minimize" : "") + "; true # " + Date.now());
-            root.claudeWasMinimized = false;
-        }
-    }
-    P5Support.DataSource { id: warmer; engine: "executable"; onNewData: (source) => disconnectSource(source) }
-    function startVoice(args) {
-        voiceStarting = true;
-        coolDown.stop();
-        // A warm-up already noted the windows as they were before it.
-        if (!warmed) rememberWindows();
-        warmed = false;
-        voiceCommand = py + " " + args + "; true";
-        launcher.connectSource(voiceCommand);
-        root.expanded = false;
-        waitAgain();
-    }
-    // During a call the widget takes each new version of the call file as soon as the follower
-    // writes it: open.py --wait returns on the change (no polling of the folder by Plasma).
-    property string waitStamp: "0"
-    property int waitSeq: 0
-    property bool waiting: false
-    function waitAgain() {
-        if (waiting || !(inCall || voiceStarting)) return;
-        waiting = true;
-        waiter.connectSource(py + " --wait " + waitStamp + " ; true # " + (++waitSeq));
-    }
-    P5Support.DataSource {
-        id: waiter
-        engine: "executable"
-        onNewData: (source, data) => {
-            disconnectSource(source);
-            root.waiting = false;
-            var out = String(data["stdout"]), cut = out.indexOf("\n");
-            var stamp = (cut < 0 ? out : out.slice(0, cut)).trim(), body = cut < 0 ? "" : out.slice(cut + 1).trim();
-            if (/^[0-9]+$/.test(stamp)) root.waitStamp = stamp;
-            if (body) {
-                try {
-                    var o = JSON.parse(body);
-                    if (o.voice) { root.call = o; root.now = Date.now(); }
-                } catch (e) {}
-            }
-            root.waitAgain();
-        }
-    }
-    onInCallChanged: {
-        waitAgain();
-        if (!inCall) windower.connectSource(py + " --back; true # " + Date.now());
-    }
-    // The call is up but Claude does not hear you yet (it connects for about a second after the
-    // button): the tile stays amber with "Connecting…" until the microphone is really on, so the
-    // first words are not lost.
-    readonly property bool hearing: inCall && !voiceStarting && !!call && call.active && call.phase !== "connecting"
-    // The first message makes the session (and its transcript, where the call's words go) before
-    // the call starts; the bubble leaves it and its reply out.
-    function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
-    function newVoice() { startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(firstMessage())); }
-    // A click while it connects gives up: the starter stops looking for the call's button.
-    function cancelVoice() {
-        voiceStarting = false;
-        voiceCommand = "";
-        prevTask = null;
-        hideClaudeAgain();
-        launcher.connectSource("pkill -f -- 'open[.]py --voice' ; true");
-    }
-    // A click goes back to the one voice conversation (a new one when there is none yet);
-    // holding the tile starts a new one, which then is the one.
-    function freshVoice() { startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(firstMessage()) + " --fresh"); }
-    // Hanging up switches the tile off at once; readings from before the click no longer count.
-    property real endedAt: 0
-    function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end " + quote(voiceFolder) + "; true"); }
-    // The call as the follower last wrote it: active, state, newest line of text.
-    property var call: null
-    // A long reply is written at once but said over a while: the bubble shows the sentence being
-    // said now, at about the pace of speech from the moment Claude began it.
-    readonly property real speechRate: 17
-    property real tick: Date.now()
-    Timer { interval: 150; repeat: true; running: root.inCall; onTriggered: root.tick = Date.now() }
-    // The newest reply shows word by word as it is said (it is written whole at the start).
-    function revealed(text, at) {
-        if (!text || !(at > 0)) return text || "";
-        // A silent call (Claude's voice muted, as Skydive works): its answer shows whole at once.
-        if (call && call.silent) return text;
-        // A little ahead of the voice: the words are there as you hear them, not after.
-        var pos = (tick - at) / 1000 * speechRate + 20;
-        if (pos >= text.length) return text;
-        var cut = text.indexOf(" ", Math.max(1, Math.floor(pos)));
-        return cut < 0 ? text : text.slice(0, cut) + " …";
-    }
-    readonly property var talkLines: call && call.active && call.talk ? call.talk : []
-    // A new conversation's title comes from its starting message (the same for all of them): the
-    // first thing you say names it on the bar and in the clock's list, unless it has a name.
-    onCallChanged: {
-        if (!call || !call.active || !call.you || !call.session || names[call.session]) return;
-        var s = files.find(f => f.id === call.session);
-        if (s && s.title && s.title.indexOf(voiceName) !== 0) return;
-        var words = call.you.replace(/^…/, "").split(/\s+/).slice(0, 7).join(" ").replace(/[,.;:!?]+$/, "");
-        if (words) rename(call.session, words);
-    }
-    readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)
-    // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
-    // When the follower is done (the call is over), Claude's window goes back among the others.
-    P5Support.DataSource {
-        id: follower; engine: "executable"
-        onNewData: (source) => { disconnectSource(source); root.hideClaudeAgain(); }
-    }
-    function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
-
     // Shown name: a custom one from the popup, else the conversation title, else the project.
     // The bar has room for the title's first words only; the list shows all of it.
     readonly property var names: { try { return JSON.parse(Plasmoid.configuration.names); } catch (e) { return {}; } }
@@ -333,14 +116,12 @@ PlasmoidItem {
         context: { bg: "#dad1fb", ink: "#21184f", dim: "#574b8c", accent: "#33269a", light: true },
         five_hour: { bg: "#4a1352", ink: "#ffffff", dim: "#e2b8e0", accent: "#f59bc6", light: false },
         seven_day: { bg: "#b51e50", ink: "#ffffff", dim: "#f8c6d2", accent: "#ffd99c", light: false },
-        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true },
-        voice: { bg: "#d97757", ink: "#fff6ee", light: false }
+        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true }
     })
 
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     // Without Claude the widget takes no space; the spacers around it take over.
-    // Without Claude the widget takes no space, the voice tile included.
     Plasmoid.status: running ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
     toolTipMainText: "Claude"
     toolTipSubText: lead ? nameOf(lead) + ": " + stateText(lead) : T.tr("No active session")
@@ -396,7 +177,7 @@ PlasmoidItem {
         onTriggered: { folder.folder = ""; folder.folder = "file://" + root.dir + "/sessions"; }
     }
     // Writes come in bursts (several per tool call): read once after a short quiet spell.
-    Timer { id: reread; interval: root.inCall ? 30 : 200; onTriggered: root.readFiles() }
+    Timer { id: reread; interval: 200; onTriggered: root.readFiles() }
     // A clock for "X min ago" and for fading dots; it reads nothing.
     Timer { interval: 15000; repeat: true; running: root.running; onTriggered: root.now = Date.now() }
     onRunningChanged: if (running) reread.restart()
@@ -407,12 +188,12 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             if (!source.startsWith("awk")) return;
-            var files = [], usage = root.usage, call = root.call, torn = false;
+            var files = [], usage = root.usage, torn = false;
             String(data["stdout"]).split("\n").forEach(line => {
                 if (!line) return;
                 try {
                     var o = JSON.parse(line);
-                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.id) files.push(o);
+                    if (o.limits) usage = o; else if (o.id) files.push(o);
                 } catch (e) { torn = true; }
             });
             // A file caught halfway through a write: its session keeps the last reading, and the
@@ -424,7 +205,6 @@ PlasmoidItem {
             root.announce(files);
             root.files = files;
             root.usage = usage;
-            root.call = call;
             root.now = Date.now();
         }
     }
@@ -437,29 +217,7 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (source, data) => {
             disconnectSource(source);
-            var out = String(data["stdout"]);
-            var opened = out.indexOf("opened") >= 0;
-            if (source === root.voiceCommand) {
-                root.voiceCommand = "";
-                if (out.indexOf("called") >= 0) {
-                    // Switched on until the follower's first reading takes over.
-                    root.call = { voice: true, active: true, state: "live", you: "", claude: "", at: Date.now() };
-                    root.now = Date.now();
-                    root.voiceStarting = false;
-                    root.restoreWindows();
-                    root.followCall();
-                    reread.restart();
-                } else {
-                    root.voiceStarting = false;
-                    root.prevTask = null;
-                    // Back on top, for a click by hand.
-                    windower.connectSource(root.py + " --hide-claude; true # " + Date.now());
-                    root.claudeWasMinimized = false;
-                    root.raiseClaude();
-                    note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
-                }
-                return;
-            }
+            var opened = String(data["stdout"]).indexOf("opened") >= 0;
             if (opened) root.raiseClaude();
             // A click on the panel that opened no chat shows the list instead: a terminal session,
             // a session the app no longer has, or the chat Claude already shows ("shown").
@@ -534,7 +292,6 @@ PlasmoidItem {
     Timer { interval: 5000; running: root.fromPanel !== ""; onTriggered: root.fromPanel = "" }
     readonly property string openScript: Qt.resolvedUrl("../code/open.py").toString().replace("file://", "")
     function openChat(id, panel) {
-        dropWarm(false);
         if (!/^[0-9a-f-]{36}$/.test(id || "")) return false;
         var unless = panel && claudeInFront() ? " --unless-shown" : "";
         var command = "if command -v python3 >/dev/null; then python3 -I '" + openScript + "' " + id + unless + "; else "
@@ -557,7 +314,6 @@ PlasmoidItem {
     // (the pinned one if it waits, else the latest waiting one); otherwise it toggles the list.
     // When Claude is in front and already shows that chat, the list opens instead.
     function activate() {
-        dropWarm(true);
         if (expanded || fromPanel !== "") { expanded = false; return; }
         var waiting = lead && lead.state === "waiting" ? lead : sessions.find(s => s.state === "waiting");
         if (!waiting || !openChat(waiting.id, true)) expanded = true;
@@ -584,37 +340,7 @@ PlasmoidItem {
     // One awk process per read: each file as one JSON line.
     function readFiles() { exec.connectSource("awk 1 '" + dir + "'/sessions/*.json '" + dir + "/usage.json' 2>/dev/null"); }
     // Once at start: remove session files older than a week.
-    Component.onCompleted: {
-        exec.connectSource("find '" + dir + "/sessions' -name '*.json' -mtime +7 -delete 2>/dev/null; true");
-        // Opt-in only (a file ~/.config/claudbar-voice-cli): Claude Code's dictation has no real
-        // conversation mode, so the desktop app's voice call stays the default.
-        hostCheck.connectSource("test -x " + host + " && test -e \"$HOME/.config/claudbar-voice-cli\" && echo yes; true");
-    }
-    // Voice through Claude Code's own dictation (claude-hands' voice-host): Claude Code runs unseen in
-    // a terminal of its own, a click starts recording at once (~70 ms), quiet after your words sends
-    // them, and Claude answers in writing, as Skydive works. Without the host, calls in the desktop app.
-    readonly property string host: "/usr/libexec/claude-hands/voice-host"
-    property bool cliVoice: false
-    P5Support.DataSource {
-        id: hostCheck
-        engine: "executable"
-        onNewData: (source, data) => {
-            disconnectSource(source);
-            root.cliVoice = String(data["stdout"]).indexOf("yes") >= 0;
-            // Started ahead, so the first click talks at once (it stays; one per user).
-            if (root.cliVoice && root.voice)
-                launcher.connectSource("setsid -f " + root.host + " serve " + root.quote(root.voiceFolder) + " >/dev/null 2>&1; true");
-        }
-    }
-    function tapHost(cmd) {
-        var serve = "setsid -f " + host + " serve " + quote(voiceFolder) + " >/dev/null 2>&1";
-        launcher.connectSource(host + " " + cmd + " || { " + serve + "; for i in $(seq 60); do sleep 0.25; " + host + " " + cmd + " && break; done; }; true # " + Date.now());
-        if (cmd === "tap" && !inCall) {
-            call = { voice: true, active: true, silent: true, cli: true, state: "live", phase: "listening", you: "", claude: "", talk: [], at: Date.now() };
-            now = Date.now();
-        }
-        waitAgain();
-    }
+    Component.onCompleted: exec.connectSource("find '" + dir + "/sessions' -name '*.json' -mtime +7 -delete 2>/dev/null; true")
 
     function span(ms) {
         var m = Math.max(0, Math.round(ms / 60000));
@@ -669,32 +395,6 @@ PlasmoidItem {
         anchors.fill: parent; anchors.topMargin: 6; anchors.bottomMargin: 6
         radius: 12
     }
-    // One half of the voice button: an icon on the tile, lit on hover.
-    component VoiceHalf: MouseArea {
-        id: half
-        property string icon
-        property string tip
-        property real side
-        property color ink
-        property real rounding
-        width: side; height: side
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        Rectangle {
-            anchors.fill: parent; anchors.margins: 3
-            radius: Math.max(0, half.rounding - 3)
-            color: half.ink
-            opacity: half.pressed ? 0.25 : half.containsMouse ? 0.14 : 0
-        }
-        Kirigami.Icon {
-            anchors.centerIn: parent
-            width: Math.round(half.side * 0.5); height: width
-            source: half.icon
-            isMask: true
-            color: half.ink
-        }
-        PlasmaComponents3.ToolTip { text: half.tip }
-    }
     component Meter: Item {
         id: meter
         property string name
@@ -743,149 +443,15 @@ PlasmoidItem {
     readonly property real barWidth: Math.max(Math.min(Kirigami.Units.gridUnit * Plasmoid.configuration.width, small ? Screen.width * 0.4 : Infinity), minBar)
 
     // Repeaters below count by index, so a read updates rows in place instead of rebuilding them.
-    compactRepresentation: Item {
-        id: panelPart
+    compactRepresentation: MouseArea {
+        id: compact
+        readonly property int pad: Kirigami.Units.largeSpacing
         // A fixed width: the panel does not shift when names, states or times change.
-        Layout.minimumWidth: (mic.visible ? mic.width + 6 : 0) + compact.width
+        Layout.minimumWidth: root.running ? root.barWidth : 0
         Layout.preferredWidth: Layout.minimumWidth
         Layout.maximumWidth: Layout.minimumWidth
         Layout.fillWidth: false
-
-        // The voice button: a square microphone tile, and with a recent voice conversation a wider
-        // one whose second half goes back to it.
-        Rectangle {
-            id: mic
-            visible: root.voice && (root.running || root.cliVoice)
-            readonly property real side: Math.max(0, panelPart.height - 12)
-            readonly property color ink: root.tiles ? root.pills.voice.ink : root.claude ? "#f0eee6" : Kirigami.Theme.textColor
-            y: 6; height: side
-            width: visible ? side : 0
-            radius: root.tiles ? 12 : root.claude ? 10 : 8
-            // During a call the tile turns red with a light ring that breathes: plainly switched on.
-            color: root.hearing ? "#c8372d" : root.inCall ? "#c98a1b" : root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
-            Behavior on color { ColorAnimation { duration: 250 } }
-            // During a call the tile breathes, and a click hangs up.
-            Rectangle {
-                anchors.fill: parent
-                visible: root.inCall
-                radius: parent.radius
-                color: "transparent"
-                border.width: 2
-                border.color: "#fff6ee"
-                SequentialAnimation on opacity {
-                    running: root.inCall; loops: Animation.Infinite
-                    NumberAnimation { to: 0.3; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
-                }
-            }
-            Row {
-                VoiceHalf {
-                    // A press held a moment starts a new conversation; the release after it is no click.
-                    property bool held: false
-                    side: mic.side; ink: mic.ink; rounding: mic.radius
-                    pressAndHoldInterval: 600
-                    icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
-                    tip: root.voiceStarting ? T.tr("Cancel") : root.inCall ? T.tr("End the call")
-                        : T.tr("Click: talk") + "\n" + T.tr("Hold: new conversation")
-                    onContainsMouseChanged: root.hoverPart("mic", containsMouse)
-                    onPressAndHold: {
-                        if (root.voiceStarting || root.inCall) return;
-                        held = true;
-                        root.cliVoice ? root.tapHost("new") : root.freshVoice();
-                    }
-                    onClicked: {
-                        if (held) { held = false; return; }
-                        if (root.cliVoice) { root.tapHost("tap"); return; }
-                        root.voiceStarting ? root.cancelVoice() : root.inCall ? root.endVoice() : root.newVoice();
-                    }
-                }
-            }
-
-            // The call in a bubble above the tile: the whole conversation, scrolled with the wheel; it
-            // keeps to the newest line until you scroll up, and back once you scroll to the end.
-            // It takes no focus.
-            PlasmaCore.Dialog {
-                id: bubble
-                visualParent: mic
-                location: Plasmoid.location
-                type: PlasmaCore.Dialog.Notification
-                flags: Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-                backgroundHints: PlasmaCore.Dialog.NoBackground
-                hideOnWindowDeactivate: false
-                visible: root.inCall
-                mainItem: Rectangle {
-                    readonly property real tall: Kirigami.Units.gridUnit * 16
-                    width: Kirigami.Units.gridUnit * 34
-                    height: Math.min(tall, bubbleState.implicitHeight + talkView.contentHeight + 40)
-                    radius: 18
-                    color: Qt.rgba(0.07, 0.065, 0.06, 0.96)
-                    border.width: 1
-                    border.color: "#d97757"
-                    PlasmaComponents3.Label {
-                        id: bubbleState
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14; leftMargin: 20; rightMargin: 20 }
-                        text: root.voiceStarting || !root.hearing ? T.tr("Connecting… wait a moment")
-                            : root.call && root.call.live ? T.tr("Call on · listening")
-                            : root.call && (root.call.phase === "processing" || root.call.phase === "thinking") ? T.tr("Claude is answering…")
-                            : root.call && root.call.phase === "speaking" ? T.tr("Call on · Claude is speaking")
-                            : root.talkLines.length && root.talkLines[root.talkLines.length - 1][0] === "you" ? T.tr("Claude is answering…")
-                            : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
-                            : root.call.state === "speaking" ? T.tr("Call on · Claude is speaking")
-                            : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
-                        color: "#e8896b"
-                        font.bold: true
-                    }
-                    ListView {
-                        id: talkView
-                        anchors { left: parent.left; right: parent.right; top: bubbleState.bottom; bottom: parent.bottom
-                                  topMargin: 6; leftMargin: 20; rightMargin: 10; bottomMargin: 14 }
-                        clip: true
-                        spacing: 8
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: root.talkLines.length
-                        // Following the newest line until scrolled up; scrolling back down follows again.
-                        property bool following: true
-                        onMovementEnded: following = atYEnd
-                        onContentHeightChanged: if (following) positionViewAtEnd()
-                        onCountChanged: if (following) positionViewAtEnd()
-                        PlasmaComponents3.ScrollBar.vertical: PlasmaComponents3.ScrollBar {}
-                        // Your words while you say them (read off Claude's window), until the
-                        // transcript has the whole sentence.
-                        footer: PlasmaComponents3.Label {
-                            width: talkView.width - 14
-                            visible: text !== ""
-                            height: visible ? implicitHeight + 8 : 0
-                            topPadding: 8
-                            wrapMode: Text.Wrap
-                            text: root.call && root.call.live ? T.tr("You") + ": " + root.call.live + " …" : ""
-                            color: "#d8cbb8"
-                            font.italic: true
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.05
-                        }
-                        delegate: PlasmaComponents3.Label {
-                            required property int index
-                            readonly property var line: root.talkLines[index] || ["", "", 0]
-                            readonly property bool claude: line[0] === "claude"
-                            width: talkView.width - 14
-                            wrapMode: Text.Wrap
-                            text: (claude ? "Claude" : T.tr("You")) + ": "
-                                + (claude && index === talkView.count - 1 ? root.revealed(line[1], line[2]) : line[1])
-                            color: claude ? "#ffffff" : "#d8cbb8"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * (claude ? 1.15 : 1.05)
-                        }
-                    }
-                }
-            }
-        }
-
-    MouseArea {
-        id: compact
-        readonly property int pad: Kirigami.Units.largeSpacing
-        x: mic.visible ? mic.width + 6 : 0
-        height: parent.height
-        width: root.running ? root.barWidth : 0
         hoverEnabled: true
-        onContainsMouseChanged: root.hoverPart("bar", containsMouse)
         onClicked: root.activate()
         Binding { target: root; property: "minBar"; value: gauges.implicitWidth + marks.implicitWidth + Kirigami.Units.gridUnit * 11 + compact.pad * 2 + Kirigami.Units.largeSpacing }
 
@@ -1028,7 +594,6 @@ PlasmoidItem {
                 }
             }
         }
-    }
     }
 
     // One-line rows with fixed column widths: nothing moves on hover or on refresh.

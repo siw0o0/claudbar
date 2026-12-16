@@ -39,26 +39,7 @@ var catalogs = {
         "Compact": "Kompaktowy",
         "Look": "Wygląd",
         "Claude style: warm colours and a spark per session": "Styl Claude: ciepłe kolory i iskierka dla każdej sesji",
-        "Tiles: session, context, limits and cost as coloured tiles": "Kafle: sesja, kontekst, limity i koszt jako kolorowe kafelki",
-        "Voice conversations": "Rozmowy głosowe",
-        "Voice": "Głos",
-        "Microphone button that starts a new voice conversation": "Przycisk mikrofonu, który zaczyna nową rozmowę głosową",
-        "Folder": "Folder",
-        "New voice conversation": "Nowa rozmowa głosowa",
-        "End the call": "Zakończ rozmowę",
-        "You": "Ty",
-        "Connecting…": "Łączę…",
-        "Connecting… wait a moment": "Łączę… poczekaj chwilę",
-        "Cancel": "Anuluj",
-        "Click: talk": "Klik: rozmowa",
-        "Hold: new conversation": "Przytrzymaj: nowa rozmowa",
-        "%1 · %2. Reply with one word: ready.": "%1 · %2. Odpowiedz jednym słowem: gotowe.",
-        "Claude is answering…": "Claude odpowiada…",
-        "Call on · listening": "Rozmowa · słucham",
-        "Call on · Claude is speaking": "Rozmowa · Claude mówi",
-        "Call on · microphone off": "Rozmowa · mikrofon wyłączony",
-        "The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.": "Rozmowa nie zaczęła się sama: kliknij Talk to Claude. Żeby zaczynała się sama, uruchamiaj Claude z --force-renderer-accessibility.",
-        "Where voice conversations start; the app's sidebar lists them under its name. Empty: %1": "Gdzie zaczynają się rozmowy głosowe; pasek boczny aplikacji grupuje je pod jego nazwą. Puste: %1"
+        "Tiles: session, context, limits and cost as coloured tiles": "Kafle: sesja, kontekst, limity i koszt jako kolorowe kafelki"
     }
 };
 
