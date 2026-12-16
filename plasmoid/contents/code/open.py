@@ -3,9 +3,7 @@
 
 Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
-       open.py --voice <folder> [--prompt <first message>]
-       open.py --prepare <folder> --prompt <first message>
-       open.py --voice-resume <CLI session id>
+       open.py --voice <folder> [--prompt <first message>] [--fresh]
        open.py --follow <folder>
        open.py --end [<folder>]
 
@@ -263,7 +261,7 @@ def made_in(path, marker):
         return False
 
 
-def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title=""):
+def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title="", focus=""):
     """After the link: confirm the folder if asked, then start the call in the new session: one
     whose Talk button was not there before, or whose page changed its title (the window went on to
     the new session). A button of the session shown before the click is never pressed.
@@ -293,6 +291,11 @@ def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title=""):
             if not dry and folder and confirm(app, folder):
                 note(confirmed=folder)
                 time.sleep(0.5)
+                continue
+            if focus and shown() != focus:
+                # The link is on its way: the window still shows the session before (voice
+                # sessions share their titles, so the page alone cannot tell them apart).
+                time.sleep(0.03)
                 continue
             found = talk_buttons(app)
             if title:
@@ -745,12 +748,18 @@ CLAUDE_WINDOW = 'w.normalWindow && (w.desktopFileName === "com.anthropic.Claude"
 # Before a call or making its session: Claude's window goes below the other windows (unless it is
 # the one in use), so the app showing it for a link stays unseen, and a minimized one comes back
 # there (a minimized window renders no page, so a call could neither start nor last in it).
-SHOW_CLAUDE = """for (const w of workspace.windowList())
-    if (%s) {
-        if (w !== workspace.activeWindow) w.keepBelow = true;
+SHOW_CLAUDE = """const prev = workspace.activeWindow;
+const claude = w => %s;
+for (const w of workspace.windowList())
+    if (claude(w)) {
+        if (w !== prev) w.keepBelow = true;
         if (w.minimized) w.minimized = false;
     }
-""" % CLAUDE_WINDOW
+// While this script stays loaded (the call starting), the app taking the focus for its window
+// gives it straight back to the window in use.
+if (prev && !claude(prev))
+    workspace.windowActivated.connect(w => { if (w && claude(w) && w.keepBelow) workspace.activeWindow = prev; });
+""" % CLAUDE_WINDOW.replace("w.normalWindow", "w && w.normalWindow")
 # After it: back among the other windows, and minimized again when it was (MINIMIZE).
 HIDE_CLAUDE = """for (const w of workspace.windowList())
     if (%s) {
@@ -760,35 +769,42 @@ HIDE_CLAUDE = """for (const w of workspace.windowList())
 """ % CLAUDE_WINDOW
 
 
-def kwin(script):
-    """Runs a short KWin script over D-Bus (load, run, unload)."""
-    path = os.path.expanduser("~/.cache/claudbar/kwin-claude.js")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(script)
-    bus = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
+KWIN_BUS = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
+
+
+def kwin_unload(name):
     try:
-        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-window"], capture_output=True, timeout=3)
-        out = subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-window"],
-                             capture_output=True, timeout=3, text=True).stdout
-        number = re.search(r"-?\d+", out or "")
-        if number and int(number.group()) >= 0:
-            subprocess.run(bus + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
-        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-window"], capture_output=True, timeout=3)
+        subprocess.run(KWIN_BUS + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", name], capture_output=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         pass
 
 
+def kwin(script, name="claudbar-window", keep=False):
+    """Runs a short KWin script over D-Bus; unloaded at once unless keep (then kwin_unload(name))."""
+    path = os.path.expanduser("~/.cache/claudbar/%s.js" % name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(script)
+    kwin_unload(name)
+    try:
+        out = subprocess.run(KWIN_BUS + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, name],
+                             capture_output=True, timeout=3, text=True).stdout
+        number = re.search(r"-?\d+", out or "")
+        if number and int(number.group()) >= 0:
+            subprocess.run(KWIN_BUS + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not keep:
+        kwin_unload(name)
+
+
 def show_claude():
-    kwin(SHOW_CLAUDE)
+    """Claude's window below the others, back from minimized; the focus guard stays loaded until
+    kwin_unload("claudbar-guard")."""
+    kwin(SHOW_CLAUDE, "claudbar-guard", keep=True)
 
 
 def hide_claude(minimize):
     kwin(HIDE_CLAUDE.replace("MINIMIZE", "true" if minimize else "false"))
-
-
-READY_FILE = os.path.expanduser("~/.cache/claudbar/voice-ready.json")
-# For the widget: which session waits as the next call's, so its list leaves it out.
-READY_MARK = os.path.expanduser("~/.cache/claudbar/sessions/voice-ready.json")
 
 
 def remember(folder, prompt, session=""):
@@ -815,78 +831,50 @@ def session_file(local):
     return None
 
 
-def ready_session(folder):
-    """The session made ahead for the next call, while it is still unused: (cli id, app id, its
-    starting message); None without one."""
+CURRENT_FILE = os.path.expanduser("~/.cache/claudbar/voice-current.json")
+
+
+def current_session(folder):
+    """The one voice conversation every call goes back to: the session the last call was in,
+    while the app still has it (not archived or deleted). (cli id, app id, title) or None."""
     try:
-        with open(READY_FILE, encoding="utf-8") as f:
-            ready = json.load(f)
+        with open(CURRENT_FILE, encoding="utf-8") as f:
+            current = json.load(f)
     except (OSError, ValueError):
         return None
-    cli, local = ready.get("cli", ""), ready.get("local", "")
-    record = session_file(local) if ready.get("folder") == folder and local else None
+    cli, local = current.get("cli", ""), current.get("local", "")
+    record = session_file(local) if current.get("folder") == folder and local else None
     if not record or record.get("isArchived") or record.get("cliSessionId") != cli:
         return None
-    path = os.path.join(os.path.dirname(transcript(folder) or ""), cli + ".jsonl")
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            if "voice_call_talk" in f.read():
-                return None  # a call has used it
-    except OSError:
-        return None
-    return cli, local, ready.get("prompt", "")
+    return cli, local, (record.get("title") or "").strip()
 
 
-def forget_ready():
-    for path in (READY_FILE, READY_MARK):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-
-def prepare(folder, prompt):
-    """Makes the next call's session ahead (the starting message sent and answered), then shows
-    again the session the window showed before. The window shows the new one for the ~2 s it
-    takes."""
-    if not prompt or ready_session(folder):
-        return bool(ready_session(folder))
-    show_claude()
-    back = shown()
-    app = claude_app(Atspi_)
-    if app is None:
-        return False
-    before = talk_buttons(app)
-    prompt = fresh(prompt)
-    open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
-    MADE[0] = None
-    made = call(folder, before, wait=30.0, prompt=prompt, talk=False)
-    path = MADE[0] if made else None
-    cli = os.path.basename(path)[:-len(".jsonl")] if path else ""
+def keep_current(folder, cli):
     local = local_id(cli) if cli else None
     if local:
-        with open(READY_FILE, "w", encoding="utf-8") as f:
-            json.dump({"folder": folder, "cli": cli, "local": local, "prompt": prompt, "at": int(time.time())}, f, ensure_ascii=False)
-        with open(READY_MARK, "w", encoding="utf-8") as f:
-            json.dump({"voice_ready": True, "id": cli}, f)
-    if back and back != local:
-        open_url("claude://code/continue?session=%s&source=claudbar" % back)
-    return bool(local)
+        with open(CURRENT_FILE, "w", encoding="utf-8") as f:
+            json.dump({"folder": folder, "cli": cli, "local": local}, f)
 
 
-def start_voice(folder, prompt):
-    """The call: in the session made ahead when there is one (it opens and Talk to Claude is
-    pressed), else in a new one made now (the starting message first)."""
+def start_voice(folder, prompt, new=False):
+    try:
+        return start_voice_(folder, prompt, new)
+    finally:
+        kwin_unload("claudbar-guard")
+
+
+def start_voice_(folder, prompt, new=False):
+    """The call: back in the one voice conversation (it opens and Talk to Claude is pressed), or
+    in a new one (with new, or when there is none yet), which becomes the one. A new session is
+    made with a starting message first: the app writes a call's words to the session's transcript
+    only once it exists."""
     show_claude()
-    ready = ready_session(folder)
-    if ready:
-        cli, local, first = ready
-        remember(folder, first, cli)
-        record = session_file(local) or {}
-        title = (record.get("title") or "").strip()
+    current = None if new else current_session(folder)
+    if current:
+        cli, local, title = current
+        remember(folder, "", cli)
         open_url("claude://code/continue?session=%s&source=claudbar" % local)
-        if title and call("", {}, wait=8.0, title=title):
-            forget_ready()
+        if call("", {}, wait=8.0, title=title, focus=local):
             return True
     app = claude_app(Atspi_)
     before = talk_buttons(app) if app else {}
@@ -900,7 +888,9 @@ def start_voice(folder, prompt):
     MADE[0] = None
     called = call(folder, before, wait=30.0, prompt=prompt)
     if MADE[0]:
-        remember(folder, prompt, os.path.basename(MADE[0])[:-len(".jsonl")])
+        cli = os.path.basename(MADE[0])[:-len(".jsonl")]
+        remember(folder, prompt, cli)
+        keep_current(folder, cli)
     return called
 
 
@@ -944,7 +934,7 @@ def main():
         rest = sys.argv[2:]
         print("ended" if Atspi_ and end_call(os.path.abspath(os.path.expanduser(rest[0])) if rest else "") else "")
         return
-    if sys.argv[1:2] in (["--new"], ["--voice"], ["--prepare"]):
+    if sys.argv[1:2] in (["--new"], ["--voice"]):
         folder = os.path.abspath(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 else ""
         if not folder:
             return
@@ -957,30 +947,14 @@ def main():
         if Atspi_ is None:
             print("no-call")
             return
-        if sys.argv[1] == "--prepare":
-            print("ready" if prepare(folder, prompt) else "")
-            return
         if "--dry" in sys.argv[3:]:
             app = claude_app(Atspi_)
             before = talk_buttons(app) if app else {}
-            print("before:", {k: doc for k, (n, doc) in before.items()}, "ready:", ready_session(folder))
+            print("before:", {k: doc for k, (n, doc) in before.items()}, "current:", current_session(folder))
             call(folder, {}, wait=2, dry=True)
             return
         sys.stdout.flush()
-        print("called" if start_voice(folder, prompt) else "no-call")
-        return
-    if sys.argv[1:2] == ["--voice-resume"]:
-        # Back to a voice conversation: its chat opens and a new call starts in it.
-        cli_id = sys.argv[2] if len(sys.argv) > 2 else ""
-        session = local_id(cli_id) if re.fullmatch(r"[0-9a-f-]{36}", cli_id) else None
-        if session is None:
-            return
-        Atspi_ = atspi()
-        app = claude_app(Atspi_) if Atspi_ else None
-        before = talk_buttons(app) if app else {}
-        open_url("claude://code/continue?session=%s&window=new&source=claudbar" % session)
-        sys.stdout.flush()
-        print("called" if Atspi_ and call("", before) else "no-call")
+        print("called" if start_voice(folder, prompt, new="--fresh" in sys.argv[3:]) else "no-call")
         return
     cli_id = sys.argv[1] if len(sys.argv) > 1 else ""
     if not re.fullmatch(r"[0-9a-f-]{36}", cli_id):

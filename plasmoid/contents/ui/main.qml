@@ -36,7 +36,7 @@ PlasmoidItem {
     function isQuestion(s) { return s.state === "waiting" && !s.tool; }
     function isRead(s) { return isQuestion(s) && (readAt[s.id] || 0) >= s.since; }
     readonly property var marked: files.map(s => isRead(s) ? Object.assign({}, s, { state: "idle", read: true }) : s)
-    readonly property var alive: marked.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s) && s.id !== readyVoice)
+    readonly property var alive: marked.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s))
     // Terminal sessions have no tray icon: working or waiting is enough for them.
     readonly property bool running: tray.registered || alive.some(s => s.state !== "idle" && now - (s.beat || s.at) < 600000)
     readonly property var order: ({ waiting: 0, failed: 1, working: 2, pending: 3, idle: 4 })
@@ -87,13 +87,6 @@ PlasmoidItem {
     readonly property bool voice: Plasmoid.configuration.voice
     readonly property string voiceFolder: (Plasmoid.configuration.voiceFolder || home + "/" + T.tr("Voice conversations")).replace(/^~(?=\/|$)/, home).replace(/\/+$/, "")
     readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
-    // The session made ahead for the next call (open.py --prepare): no conversation yet.
-    property string readyVoice: ""
-    readonly property var lastVoice: files.filter(s => s.project === voiceName && s.id !== readyVoice && (s.title || s.cost) && now - s.at < 10800000)
-        .reduce((best, s) => !best || s.at > best.at ? s : best, null)
-    // The latest three voice conversations (session files are kept for a week), for the clock's list.
-    readonly property var recentVoices: files.filter(s => s.project === voiceName && s.id !== readyVoice && (s.title || s.cost))
-        .sort((a, b) => b.at - a.at).slice(0, 3)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
     // The call runs in a window of its own (window=new): once it has started, the window in front
     // before the click comes back over it. Only a call that did not start leaves its window in
@@ -182,7 +175,9 @@ PlasmoidItem {
         hideClaudeAgain();
         launcher.connectSource("pkill -f -- 'open[.]py --voice' ; true");
     }
-    function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
+    // A click goes back to the one voice conversation (a new one when there is none yet);
+    // holding the tile starts a new one, which then is the one.
+    function freshVoice() { startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(firstMessage()) + " --fresh"); }
     // Hanging up switches the tile off at once; readings from before the click no longer count.
     property real endedAt: 0
     function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end " + quote(voiceFolder) + "; true"); }
@@ -213,41 +208,11 @@ PlasmoidItem {
     }
     readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)
     // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
-    // When the call is over the next call's session is made ahead (open.py --prepare), so the
-    // next click only opens it and starts the call (~0.7 s instead of ~2.5 s). Making it shows
-    // it in the Claude window for ~3 s, so only while that window is not in front; it goes back
-    // to the session it showed. Then Claude is minimized again if it was before the call.
+    // When the follower is done (the call is over), Claude's window goes back among the others.
     P5Support.DataSource {
         id: follower; engine: "executable"
-        onNewData: (source) => { disconnectSource(source); if (!root.prepareVoice()) root.hideClaudeAgain(); }
+        onNewData: (source) => { disconnectSource(source); root.hideClaudeAgain(); }
     }
-    // The next call's session is made whenever there is none and nobody looks: Claude running,
-    // no call, its window not in front (making it shows it there for ~3 s). A failed try waits
-    // 5 minutes. A minimized Claude is brought back for it (open.py does) and minimized again.
-    property bool preparing: false
-    property real prepareFailedAt: 0
-    // True when it started making one (then Claude's window is put back once it is made).
-    function prepareVoice() {
-        if (preparing || !voice || readyVoice !== "" || inCall || voiceStarting || claudeInFront() || tasks.count === 0
-            || Date.now() - prepareFailedAt < 300000 || claudeRow() < 0)
-            return false;
-        preparing = true;
-        if (!claudeWasMinimized)
-            claudeWasMinimized = !!tasks.data(tasks.index(claudeRow(), 0), TaskManager.AbstractTasksModel.IsMinimized);
-        preparer.connectSource(py + " --prepare " + quote(voiceFolder) + " --prompt " + quote(firstMessage()) + "; true");
-        return true;
-    }
-    P5Support.DataSource {
-        id: preparer; engine: "executable"
-        onNewData: (source, data) => {
-            disconnectSource(source);
-            root.preparing = false;
-            if (String(data["stdout"]).indexOf("ready") < 0) root.prepareFailedAt = Date.now();
-            root.hideClaudeAgain();
-            reread.restart();
-        }
-    }
-    Timer { interval: 5000; repeat: true; running: root.voice && root.running && root.readyVoice === ""; onTriggered: root.prepareVoice() }
     function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
@@ -362,12 +327,12 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             if (!source.startsWith("awk")) return;
-            var files = [], usage = root.usage, call = root.call, ready = "", torn = false;
+            var files = [], usage = root.usage, call = root.call, torn = false;
             String(data["stdout"]).split("\n").forEach(line => {
                 if (!line) return;
                 try {
                     var o = JSON.parse(line);
-                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.voice_ready) ready = o.id; else if (o.id) files.push(o);
+                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.id) files.push(o);
                 } catch (e) { torn = true; }
             });
             // A file caught halfway through a write: its session keeps the last reading, and the
@@ -380,7 +345,6 @@ PlasmoidItem {
             root.files = files;
             root.usage = usage;
             root.call = call;
-            root.readyVoice = ready;
             root.now = Date.now();
         }
     }
@@ -681,10 +645,9 @@ PlasmoidItem {
             id: mic
             visible: root.voice
             readonly property real side: Math.max(0, panelPart.height - 12)
-            readonly property bool two: !!root.lastVoice
             readonly property color ink: root.tiles ? root.pills.voice.ink : root.claude ? "#f0eee6" : Kirigami.Theme.textColor
             y: 6; height: side
-            width: visible ? side * (two ? 2 : 1) : 0
+            width: visible ? side : 0
             radius: root.tiles ? 12 : root.claude ? 10 : 8
             // During a call the tile turns red with a light ring that breathes: plainly switched on.
             color: root.inCall ? "#c8372d" : root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
@@ -705,81 +668,21 @@ PlasmoidItem {
             }
             Row {
                 VoiceHalf {
+                    // A press held a moment starts a new conversation; the release after it is no click.
+                    property bool held: false
                     side: mic.side; ink: mic.ink; rounding: mic.radius
+                    pressAndHoldInterval: 600
                     icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
-                    tip: root.voiceStarting ? T.tr("Cancel") : root.inCall ? T.tr("End the call") : T.tr("New voice conversation")
-                    onClicked: root.voiceStarting ? root.cancelVoice() : root.inCall ? root.endVoice() : root.newVoice()
-                }
-                Rectangle { visible: mic.two; width: 1; height: mic.side * 0.5; anchors.verticalCenter: parent.verticalCenter; color: mic.ink; opacity: 0.3 }
-                VoiceHalf {
-                    side: mic.side; ink: mic.ink; rounding: mic.radius
-                    visible: mic.two
-                    width: mic.side - 1
-                    icon: "view-history-symbolic"
-                    tip: T.tr("Recent voice conversations")
-                    onClicked: history.visible = !history.visible
-                }
-            }
-
-            // The clock's list: the last three voice conversations; a click goes back to one with a call.
-            PlasmaCore.Dialog {
-                id: history
-                visualParent: mic
-                location: Plasmoid.location
-                type: PlasmaCore.Dialog.PopupMenu
-                hideOnWindowDeactivate: true
-                backgroundHints: PlasmaCore.Dialog.NoBackground
-                onVisibleChanged: if (visible) requestActivate()
-                mainItem: Rectangle {
-                    width: Kirigami.Units.gridUnit * 20
-                    height: historyColumn.implicitHeight + 12
-                    radius: 14
-                    color: "#1f1d1a"
-                    border.width: 1
-                    border.color: "#3a3631"
-                    Column {
-                        id: historyColumn
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
-                        spacing: 2
-                        Repeater {
-                            model: root.recentVoices.length
-                            delegate: MouseArea {
-                                id: pastCall
-                                required property int index
-                                readonly property var item: root.recentVoices[index] || ({})
-                                width: historyColumn.width
-                                height: Kirigami.Units.gridUnit * 2.4
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: { history.visible = false; root.resumeVoice(item.id); }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: 10
-                                    color: pastCall.containsMouse ? "#d97757" : "transparent"
-                                    opacity: pastCall.containsMouse ? 0.9 : 1
-                                }
-                                RowLayout {
-                                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
-                                    spacing: Kirigami.Units.smallSpacing
-                                    Kirigami.Icon {
-                                        source: "audio-input-microphone-symbolic"; isMask: true
-                                        color: pastCall.containsMouse ? "#fff6ee" : "#d97757"
-                                        Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth
-                                    }
-                                    PlasmaComponents3.Label {
-                                        Layout.fillWidth: true
-                                        text: root.fullNameOf(pastCall.item)
-                                        elide: Text.ElideRight
-                                        color: "#f6eedc"
-                                    }
-                                    PlasmaComponents3.Label {
-                                        text: root.ago(Date.now() - (pastCall.item.at || 0))
-                                        color: pastCall.containsMouse ? "#fff6ee" : "#a39e93"
-                                        font: Kirigami.Theme.smallFont
-                                    }
-                                }
-                            }
-                        }
+                    tip: root.voiceStarting ? T.tr("Cancel") : root.inCall ? T.tr("End the call")
+                        : T.tr("Click: talk") + "\n" + T.tr("Hold: new conversation")
+                    onPressAndHold: {
+                        if (root.voiceStarting || root.inCall) return;
+                        held = true;
+                        root.freshVoice();
+                    }
+                    onClicked: {
+                        if (held) { held = false; return; }
+                        root.voiceStarting ? root.cancelVoice() : root.inCall ? root.endVoice() : root.newVoice();
                     }
                 }
             }
