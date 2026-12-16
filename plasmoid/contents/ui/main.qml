@@ -136,10 +136,41 @@ PlasmoidItem {
     function startVoice(args) {
         voiceStarting = true;
         rememberWindows();
-        voiceCommand = py + " " + args + "; true";
+        // The widget has brought a minimized Claude back itself.
+        voiceCommand = py + " " + args + " --shown; true";
         launcher.connectSource(voiceCommand);
         root.expanded = false;
+        waitAgain();
     }
+    // During a call the widget takes each new version of the call file as soon as the follower
+    // writes it: open.py --wait returns on the change (no polling of the folder by Plasma).
+    property string waitStamp: "0"
+    property int waitSeq: 0
+    property bool waiting: false
+    function waitAgain() {
+        if (waiting || !(inCall || voiceStarting)) return;
+        waiting = true;
+        waiter.connectSource(py + " --wait " + waitStamp + " ; true # " + (++waitSeq));
+    }
+    P5Support.DataSource {
+        id: waiter
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            root.waiting = false;
+            var out = String(data["stdout"]), cut = out.indexOf("\n");
+            var stamp = (cut < 0 ? out : out.slice(0, cut)).trim(), body = cut < 0 ? "" : out.slice(cut + 1).trim();
+            if (/^[0-9]+$/.test(stamp)) root.waitStamp = stamp;
+            if (body) {
+                try {
+                    var o = JSON.parse(body);
+                    if (o.voice) { root.call = o; root.now = Date.now(); }
+                } catch (e) {}
+            }
+            root.waitAgain();
+        }
+    }
+    onInCallChanged: waitAgain()
     // The first message makes the session (and its transcript, where the call's words go) before
     // the call starts; the bubble leaves it and its reply out.
     function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
@@ -189,13 +220,35 @@ PlasmoidItem {
     // to the session it showed. Then Claude is minimized again if it was before the call.
     P5Support.DataSource {
         id: follower; engine: "executable"
-        onNewData: (source) => {
+        onNewData: (source) => { disconnectSource(source); root.prepareVoice(); }
+    }
+    // The next call's session is made whenever there is none and nobody looks: Claude running,
+    // no call, its window not in front (making it shows it there for ~3 s). A failed try waits
+    // 5 minutes. A minimized Claude is brought back for it (open.py does) and minimized again.
+    property bool preparing: false
+    property real prepareFailedAt: 0
+    function prepareVoice() {
+        if (preparing || !voice || readyVoice !== "" || inCall || voiceStarting || claudeInFront() || tasks.count === 0
+            || Date.now() - prepareFailedAt < 300000 || claudeRow() < 0) {
+            hideClaudeAgain();
+            return;
+        }
+        preparing = true;
+        if (!claudeWasMinimized)
+            claudeWasMinimized = !!tasks.data(tasks.index(claudeRow(), 0), TaskManager.AbstractTasksModel.IsMinimized);
+        preparer.connectSource(py + " --prepare " + quote(voiceFolder) + " --prompt " + quote(firstMessage()) + "; true");
+    }
+    P5Support.DataSource {
+        id: preparer; engine: "executable"
+        onNewData: (source, data) => {
             disconnectSource(source);
-            if (root.claudeInFront()) root.hideClaudeAgain();
-            else preparer.connectSource(root.py + " --prepare " + root.quote(root.voiceFolder) + " --prompt " + root.quote(root.firstMessage()) + "; true");
+            root.preparing = false;
+            if (String(data["stdout"]).indexOf("ready") < 0) root.prepareFailedAt = Date.now();
+            root.hideClaudeAgain();
+            reread.restart();
         }
     }
-    P5Support.DataSource { id: preparer; engine: "executable"; onNewData: (source) => { disconnectSource(source); root.hideClaudeAgain(); } }
+    Timer { interval: 5000; repeat: true; running: root.voice && root.running && root.readyVoice === ""; onTriggered: root.prepareVoice() }
     function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
@@ -294,7 +347,7 @@ PlasmoidItem {
     }
     Timer {
         // Often while Claude runs, rarely otherwise (only to catch a terminal session).
-        interval: root.inCall ? 100 : root.running ? 1500 : 10000
+        interval: root.running ? 1500 : 10000
         repeat: true; running: true; triggeredOnStart: true
         onTriggered: { folder.folder = ""; folder.folder = "file://" + root.dir + "/sessions"; }
     }

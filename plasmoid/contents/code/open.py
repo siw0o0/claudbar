@@ -249,7 +249,7 @@ def session_made(folder, marker, since):
         return False
 
 
-def call(folder, before, wait=25.0, dry=False, prompt="", talk=True):
+def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title=""):
     """After the link: confirm the folder if asked, then start the call in the new session: one
     whose Talk button was not there before, or whose page changed its title (the window went on to
     the new session). A button of the session shown before the click is never pressed.
@@ -281,7 +281,11 @@ def call(folder, before, wait=25.0, dry=False, prompt="", talk=True):
                 time.sleep(0.5)
                 continue
             found = talk_buttons(app)
-            new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
+            if title:
+                # The session's page, known by its title: no need to tell it from the one before.
+                new = [n for n, doc in found.values() if doc.startswith(title)]
+            else:
+                new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
             what = {"talk": [doc for n, doc in found.values()], "new": len(new), "sent": sent_in is not None}
             if what != seen:
                 note(**what)
@@ -335,7 +339,7 @@ def call(folder, before, wait=25.0, dry=False, prompt="", talk=True):
                     return True
         except Exception as error:
             note(error=repr(error))
-        time.sleep(0.2)
+        time.sleep(0.03)
     note(gave_up=True)
     return False
 
@@ -595,7 +599,7 @@ def follow(folder="", limit=3 * 3600):
                 elif (on_at is not None and now - on_at > 2) or (on_at is None and now - start > 45):
                     break
             if not state:
-                time.sleep(0.1)
+                time.sleep(0.02)
                 continue
             you, claude, claude_at, talk = words.read(folder, started_at)
             path = words.key[0] if words.key else None
@@ -613,7 +617,7 @@ def follow(folder="", limit=3 * 3600):
                 last, written = current, now
         except Exception as error:  # a node gone mid-read, a file mid-write: try again
             note(error=repr(error))
-        time.sleep(0.1)
+        time.sleep(0.02)
     note(end=True)
     write_call({"active": False, "state": "", "you": "", "claude": "", "talk": []})
 
@@ -798,22 +802,20 @@ def prepare(folder, prompt):
 def start_voice(folder, prompt):
     """The call: in the session made ahead when there is one (it opens and Talk to Claude is
     pressed), else in a new one made now (the starting message first)."""
-    show_claude()
-    app = claude_app(Atspi_)
-    before = talk_buttons(app) if app else {}
+    if "--shown" not in sys.argv:
+        show_claude()
     ready = ready_session(folder)
     if ready:
         cli, local, first = ready
         remember(folder, first)
-        if shown() == local:
-            # The window shows it already: its own button.
-            before = {}
+        record = session_file(local) or {}
+        title = (record.get("title") or "").strip()
         open_url("claude://code/continue?session=%s&source=claudbar" % local)
-        if call("", before, wait=8.0):
+        if title and call("", {}, wait=8.0, title=title):
             forget_ready()
             return True
-        app = claude_app(Atspi_)
-        before = talk_buttons(app) if app else {}
+    app = claude_app(Atspi_)
+    before = talk_buttons(app) if app else {}
     if not prompt:
         remember(folder, "")
         open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
@@ -831,6 +833,30 @@ def main():
         rest = [a for a in sys.argv[2:] if a != "--debug"]
         if Atspi_:
             follow(os.path.abspath(os.path.expanduser(rest[0])) if rest else "")
+        return
+    if sys.argv[1:2] == ["--wait"]:
+        # For the widget during a call: waits (up to 20 s) until the call file changes from the
+        # version it has, then prints it; the widget starts the next wait at once. No polling of
+        # the folder by Plasma, and a line is on screen as soon as the follower writes it.
+        have = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            try:
+                stamp = os.stat(CALL_FILE).st_mtime_ns
+            except OSError:
+                stamp = 0
+            if stamp and stamp != have:
+                try:
+                    with open(CALL_FILE, encoding="utf-8") as f:
+                        text = f.read()
+                    json.loads(text)
+                    print(stamp)
+                    print(text)
+                    return
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.01)
+        print(have)
         return
     if sys.argv[1:2] == ["--end"]:
         Atspi_ = atspi()
