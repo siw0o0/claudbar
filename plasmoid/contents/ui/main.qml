@@ -219,23 +219,23 @@ PlasmoidItem {
     // to the session it showed. Then Claude is minimized again if it was before the call.
     P5Support.DataSource {
         id: follower; engine: "executable"
-        onNewData: (source) => { disconnectSource(source); root.prepareVoice(); }
+        onNewData: (source) => { disconnectSource(source); if (!root.prepareVoice()) root.hideClaudeAgain(); }
     }
     // The next call's session is made whenever there is none and nobody looks: Claude running,
     // no call, its window not in front (making it shows it there for ~3 s). A failed try waits
     // 5 minutes. A minimized Claude is brought back for it (open.py does) and minimized again.
     property bool preparing: false
     property real prepareFailedAt: 0
+    // True when it started making one (then Claude's window is put back once it is made).
     function prepareVoice() {
         if (preparing || !voice || readyVoice !== "" || inCall || voiceStarting || claudeInFront() || tasks.count === 0
-            || Date.now() - prepareFailedAt < 300000 || claudeRow() < 0) {
-            hideClaudeAgain();
-            return;
-        }
+            || Date.now() - prepareFailedAt < 300000 || claudeRow() < 0)
+            return false;
         preparing = true;
         if (!claudeWasMinimized)
             claudeWasMinimized = !!tasks.data(tasks.index(claudeRow(), 0), TaskManager.AbstractTasksModel.IsMinimized);
         preparer.connectSource(py + " --prepare " + quote(voiceFolder) + " --prompt " + quote(firstMessage()) + "; true");
+        return true;
     }
     P5Support.DataSource {
         id: preparer; engine: "executable"

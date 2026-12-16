@@ -206,6 +206,8 @@ def confirm(app, folder):
 
 
 START_LOG = os.path.expanduser("~/.cache/claudbar/voice-start.jsonl")
+# The transcript of the session the last call() made.
+MADE = [None]
 
 
 SEND = re.compile(r"^(send|send message)$", re.I)
@@ -220,12 +222,25 @@ def document_node(n):
 
 
 def session_made(folder, marker, since):
-    """True once a transcript in the folder, written since the click, holds the first message and
-    Claude's reply to it: the call then starts on a quiet session, with nothing for it to report."""
-    path = transcript(folder)
+    """The transcript in the folder, written since the click, that holds the first message and
+    Claude's reply to it (the call then starts on a quiet session, with nothing for it to report);
+    None until there is one. Not just the newest file: another session's may have been written
+    later."""
+    where = os.path.dirname(transcript(folder) or "")
+    files = sorted(glob.glob(os.path.join(where, "*.jsonl")), key=os.path.getmtime, reverse=True) if where else []
+    for path in files[:6]:
+        try:
+            if os.path.getmtime(path) < since - 2:
+                break
+            if made_in(path, marker):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def made_in(path, marker):
     try:
-        if not path or os.path.getmtime(path) < since - 2:
-            return False
         asked_ = False
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -242,8 +257,7 @@ def session_made(folder, marker, since):
                     content = (o.get("message") or {}).get("content")
                     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content) \
                             and (o.get("message") or {}).get("stop_reason") in ("end_turn", None):
-                        replied = True
-                        return replied
+                        return True
         return False
     except OSError:
         return False
@@ -318,11 +332,14 @@ def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title=""):
                 # The call starts once the session's transcript holds the first message: from
                 # then on the app writes the call's words there. Its button is the new session's
                 # (a page other than the one shown before the click).
-                if not made and session_made(folder, marker, wall):
-                    made = True
-                    note(session=True)
-                    if not talk:
-                        return True
+                if not made:
+                    made_path = session_made(folder, marker, wall)
+                    if made_path:
+                        made = True
+                        MADE[0] = made_path
+                        note(session=os.path.basename(made_path))
+                        if not talk:
+                            return True
                 if made:
                     for n, doc in found.values():
                         if not any(doc == d for k, (m_, d) in before.items()):
@@ -465,13 +482,16 @@ def latest(text, size=320):
 class Words:
     """last_words of the call's transcript, read again only when the file changed."""
 
-    def __init__(self, skip=""):
+    def __init__(self, skip="", session=""):
         self.key = None
         self.value = ("", "", "", [])
         self.skip = skip
+        self.session = session
 
     def read(self, folder, since):
-        path = transcript(folder)
+        newest = transcript(folder)
+        # The call's own session when the starter named it (another may be newer: one made ahead).
+        path = os.path.join(os.path.dirname(newest), self.session + ".jsonl") if newest and self.session else newest
         try:
             stat = os.stat(path) if path else None
         except OSError:
@@ -569,11 +589,11 @@ def follow(folder="", limit=3 * 3600):
     log = open(DEBUG_FILE, "w", encoding="utf-8")
     try:
         with open(VOICE_FILE, encoding="utf-8") as f:
-            first_full = json.load(f).get("prompt") or ""
+            voice = json.load(f)
     except (OSError, ValueError):
-        first_full = ""
-    first = first_full[:40]
-    words = Words(first)
+        voice = {}
+    first = (voice.get("prompt") or "")[:40]
+    words = Words(first, voice.get("session") or "")
 
     def note(**what):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
@@ -771,12 +791,13 @@ READY_FILE = os.path.expanduser("~/.cache/claudbar/voice-ready.json")
 READY_MARK = os.path.expanduser("~/.cache/claudbar/sessions/voice-ready.json")
 
 
-def remember(folder, prompt):
+def remember(folder, prompt, session=""):
     """For the Claudbar mod (sessions in this folder file themselves under this sidebar section)
-    and the follower (the starting message is no talk)."""
+    and the follower (the call's session, whose transcript it reads; the starting message is no
+    talk)."""
     os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt}, f, ensure_ascii=False)
+        json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt, "session": session}, f, ensure_ascii=False)
 
 
 def fresh(prompt):
@@ -838,8 +859,9 @@ def prepare(folder, prompt):
     before = talk_buttons(app)
     prompt = fresh(prompt)
     open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
+    MADE[0] = None
     made = call(folder, before, wait=30.0, prompt=prompt, talk=False)
-    path = transcript(folder) if made else None
+    path = MADE[0] if made else None
     cli = os.path.basename(path)[:-len(".jsonl")] if path else ""
     local = local_id(cli) if cli else None
     if local:
@@ -859,7 +881,7 @@ def start_voice(folder, prompt):
     ready = ready_session(folder)
     if ready:
         cli, local, first = ready
-        remember(folder, first)
+        remember(folder, first, cli)
         record = session_file(local) or {}
         title = (record.get("title") or "").strip()
         open_url("claude://code/continue?session=%s&source=claudbar" % local)
@@ -875,7 +897,11 @@ def start_voice(folder, prompt):
     prompt = fresh(prompt)
     remember(folder, prompt)
     open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
-    return call(folder, before, wait=30.0, prompt=prompt)
+    MADE[0] = None
+    called = call(folder, before, wait=30.0, prompt=prompt)
+    if MADE[0]:
+        remember(folder, prompt, os.path.basename(MADE[0])[:-len(".jsonl")])
+    return called
 
 
 def main():
