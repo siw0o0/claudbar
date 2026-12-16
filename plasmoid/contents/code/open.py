@@ -548,16 +548,22 @@ def millis(stamp):
 
 def follow(folder="", limit=3 * 3600):
     """Writes the call's state and words until it ends. The words come from the session's
-    transcript, checked every 0.1 s (the app writes each utterance there ~0.1 s after it is said);
-    whether the call is on (the app shows its End call button, or Claude records from the
-    microphone) is checked once a second, since reading the window takes ~0.2 s. The call is over
-    2 s after neither (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
+    transcript, checked every 20 ms (the app writes each utterance there ~0.1 s after it is said).
+    The call is on while Claude records from the microphone (PipeWire, checked every 0.2 s) or has
+    it switched off (the window's button, read once a second); it is over ~1 s after the microphone
+    stops otherwise, without waiting for the End call button, which the app leaves up to ~10 s.
+    Every change of what it sees goes to voice-debug.jsonl."""
     start = time.monotonic()
     started_at = time.time()
     on_at = None
     last = None
     written = 0
     checked_at = -10.0
+    heard_at = -10.0
+    recording = muted = False
+    recorded_at = None
+    end_button = None
+    seen_end = False
     state = ""
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
@@ -576,28 +582,60 @@ def follow(folder="", limit=3 * 3600):
     while time.monotonic() - start < limit:
         now = time.monotonic()
         try:
-            if now - checked_at >= 1:
+            # The sound every 0.2 s (cheap); the window once a second, or at once when the
+            # microphone stops (reading it takes ~0.1-0.2 s).
+            if now - heard_at >= 0.2:
+                heard_at = now
+                was = recording
+                recording = claude_audio()[0]
+                if recording:
+                    recorded_at = now
+                if was and not recording:
+                    checked_at = -10.0
+            if now - checked_at >= 0.5:
                 checked_at = now
                 app = claude_app(Atspi_)
-                end_button = next(buttons(app, END, on_screen=False), None) if app else None
-                recording = claude_audio()[0]
-                state = ""
+                # Only a button on screen: the window keeps the page of a call that ended (its
+                # page went out of view) with the button hidden in it.
+                end_button = next(buttons(app, END), None) if app else None
+                muted = False
                 if end_button is not None:
                     doc = end_button
                     while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
                         doc = doc.get_parent()
                     names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
-                    state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
-                elif recording:
-                    state = "live"
-                what = {"app": app is not None, "end_button": end_button is not None, "recording": recording}
+                    muted = any(re.match(r"^turn on microphone$", t, re.I) for t in names)
+                seen_end = seen_end or end_button is not None
+                what = {"app": app is not None, "end_button": end_button is not None, "recording": recording, "muted": muted}
                 if what != seen:
                     note(**what)
                     seen = what
-                if state:
-                    on_at = now
-                elif (on_at is not None and now - on_at > 2) or (on_at is None and now - start > 45):
-                    break
+            # The call is on while Claude records from the microphone, or while the microphone is
+            # switched off in it. A microphone that stopped without being switched off means the
+            # call is over: the app takes its End call button away up to ~10 s later, so that
+            # button alone does not keep the call on once the microphone was heard.
+            # The call is over once its End call button is off screen (the app ends a call whose
+            # page goes out of view, and leaves its microphone stream open a while).
+            if end_button is None and seen_end:
+                state = ""
+            elif recording:
+                state = "live"
+            elif end_button is not None and muted:
+                state = "muted"
+            elif end_button is not None and recorded_at is None:
+                state = "live"  # the call is starting
+            elif recorded_at is not None and (now - recorded_at < 0.9 or checked_at < recorded_at + 0.9):
+                # A short gap in the stream, or the window not looked at since it stopped (switching
+                # the microphone off shows in the window a moment later): look once more first.
+                if now - recorded_at >= 0.9:
+                    checked_at = -10.0
+            else:
+                state = ""
+            if state:
+                on_at = now
+            elif (on_at is not None and (recorded_at is not None or seen_end or now - on_at > 2)) or (on_at is None and now - start > 45):
+                note(over={"recording": recording, "end_button": end_button is not None})
+                break
             if not state:
                 time.sleep(0.02)
                 continue
@@ -683,34 +721,49 @@ def end_call(folder=""):
 Atspi_ = None
 
 
-SHOW_CLAUDE = """const before = workspace.activeWindow;
-let shown = false;
-for (const w of workspace.windowList())
-    if (w.normalWindow && (w.desktopFileName === "com.anthropic.Claude" || w.resourceClass === "com.anthropic.Claude") && w.minimized) {
-        w.minimized = false;
-        shown = true;
+CLAUDE_WINDOW = 'w.normalWindow && (w.desktopFileName === "com.anthropic.Claude" || w.resourceClass === "com.anthropic.Claude")'
+# Before a call or making its session: Claude's window goes below the other windows (unless it is
+# the one in use), so the app showing it for a link stays unseen, and a minimized one comes back
+# there (a minimized window renders no page, so a call could neither start nor last in it).
+SHOW_CLAUDE = """for (const w of workspace.windowList())
+    if (%s) {
+        if (w !== workspace.activeWindow) w.keepBelow = true;
+        if (w.minimized) w.minimized = false;
     }
-if (shown && before && before.resourceClass !== "com.anthropic.Claude") workspace.activeWindow = before;
-"""
+""" % CLAUDE_WINDOW
+# After it: back among the other windows, and minimized again when it was (MINIMIZE).
+HIDE_CLAUDE = """for (const w of workspace.windowList())
+    if (%s) {
+        w.keepBelow = false;
+        if (MINIMIZE && w !== workspace.activeWindow) w.minimized = true;
+    }
+""" % CLAUDE_WINDOW
 
 
-def show_claude():
-    """A minimized Claude window renders no page: a call could neither start nor last in it. KWin
-    brings it back, behind the window in front (which keeps the focus)."""
-    path = os.path.expanduser("~/.cache/claudbar/show-claude.js")
+def kwin(script):
+    """Runs a short KWin script over D-Bus (load, run, unload)."""
+    path = os.path.expanduser("~/.cache/claudbar/kwin-claude.js")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(SHOW_CLAUDE)
+        f.write(script)
     bus = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
     try:
-        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-show"], capture_output=True, timeout=3)
-        out = subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-show"],
+        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-window"], capture_output=True, timeout=3)
+        out = subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-window"],
                              capture_output=True, timeout=3, text=True).stdout
         number = re.search(r"-?\d+", out or "")
         if number and int(number.group()) >= 0:
             subprocess.run(bus + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
-        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-show"], capture_output=True, timeout=3)
+        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-window"], capture_output=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def show_claude():
+    kwin(SHOW_CLAUDE)
+
+
+def hide_claude(minimize):
+    kwin(HIDE_CLAUDE.replace("MINIMIZE", "true" if minimize else "false"))
 
 
 READY_FILE = os.path.expanduser("~/.cache/claudbar/voice-ready.json")
@@ -802,8 +855,7 @@ def prepare(folder, prompt):
 def start_voice(folder, prompt):
     """The call: in the session made ahead when there is one (it opens and Talk to Claude is
     pressed), else in a new one made now (the starting message first)."""
-    if "--shown" not in sys.argv:
-        show_claude()
+    show_claude()
     ready = ready_session(folder)
     if ready:
         cli, local, first = ready
@@ -857,6 +909,9 @@ def main():
                     pass
             time.sleep(0.01)
         print(have)
+        return
+    if sys.argv[1:2] == ["--hide-claude"]:
+        hide_claude("--minimize" in sys.argv[2:])
         return
     if sys.argv[1:2] == ["--end"]:
         Atspi_ = atspi()

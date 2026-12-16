@@ -114,14 +114,14 @@ PlasmoidItem {
         prevTask = tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
         var row = claudeRow();
         claudeWasMinimized = row >= 0 && !!tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized);
-        if (claudeWasMinimized) tasks.requestToggleMinimized(tasks.index(row, 0));
     }
+    // open.py puts Claude's window below the others (and back from minimized) for the call;
+    // afterwards it comes back among them, minimized again if it was.
     function hideClaudeAgain() {
-        var row = claudeRow();
-        if (claudeWasMinimized && row >= 0 && !claudeInFront() && !tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized))
-            tasks.requestToggleMinimized(tasks.index(row, 0));
+        windower.connectSource(py + " --hide-claude" + (claudeWasMinimized ? " --minimize" : "") + "; true # " + Date.now());
         claudeWasMinimized = false;
     }
+    P5Support.DataSource { id: windower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
     // The call's window is never minimized: the app ends a call whose page goes out of view. It
     // only goes behind the window that was in front before the click.
     function restoreWindows() {
@@ -136,8 +136,7 @@ PlasmoidItem {
     function startVoice(args) {
         voiceStarting = true;
         rememberWindows();
-        // The widget has brought a minimized Claude back itself.
-        voiceCommand = py + " " + args + " --shown; true";
+        voiceCommand = py + " " + args + "; true";
         launcher.connectSource(voiceCommand);
         root.expanded = false;
         waitAgain();
@@ -409,6 +408,9 @@ PlasmoidItem {
                 } else {
                     root.voiceStarting = false;
                     root.prevTask = null;
+                    // Back on top, for a click by hand.
+                    windower.connectSource(root.py + " --hide-claude; true # " + Date.now());
+                    root.claudeWasMinimized = false;
                     root.raiseClaude();
                     note.createObject(root, { title: T.tr("New voice conversation"), text: T.tr("The call did not start by itself: click Talk to Claude. To have it start, run Claude with --force-renderer-accessibility.") }).sendEvent();
                 }
