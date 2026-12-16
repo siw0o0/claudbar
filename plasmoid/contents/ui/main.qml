@@ -152,6 +152,7 @@ PlasmoidItem {
     }
     // Only a pointer that stays a moment: passing over on the way elsewhere is no hover.
     function hoverMic(inside) {
+        if (cliVoice) return;  // the voice host needs no warm-up of Claude's window
         if (inside) {
             coolDown.stop();
             warmDelay.restart();
@@ -583,7 +584,35 @@ PlasmoidItem {
     // One awk process per read: each file as one JSON line.
     function readFiles() { exec.connectSource("awk 1 '" + dir + "'/sessions/*.json '" + dir + "/usage.json' 2>/dev/null"); }
     // Once at start: remove session files older than a week.
-    Component.onCompleted: exec.connectSource("find '" + dir + "/sessions' -name '*.json' -mtime +7 -delete 2>/dev/null; true")
+    Component.onCompleted: {
+        exec.connectSource("find '" + dir + "/sessions' -name '*.json' -mtime +7 -delete 2>/dev/null; true");
+        hostCheck.connectSource("test -x " + host + " && echo yes; true");
+    }
+    // Voice through Claude Code's own dictation (claude-hands' voice-host): Claude Code runs unseen in
+    // a terminal of its own, a click starts recording at once (~70 ms), quiet after your words sends
+    // them, and Claude answers in writing, as Skydive works. Without the host, calls in the desktop app.
+    readonly property string host: "/usr/local/lib/claude-hands/voice-host"
+    property bool cliVoice: false
+    P5Support.DataSource {
+        id: hostCheck
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            root.cliVoice = String(data["stdout"]).indexOf("yes") >= 0;
+            // Started ahead, so the first click talks at once (it stays; one per user).
+            if (root.cliVoice && root.voice)
+                launcher.connectSource("setsid -f " + root.host + " serve " + root.quote(root.voiceFolder) + " >/dev/null 2>&1; true");
+        }
+    }
+    function tapHost(cmd) {
+        var serve = "setsid -f " + host + " serve " + quote(voiceFolder) + " >/dev/null 2>&1";
+        launcher.connectSource(host + " " + cmd + " || { " + serve + "; for i in $(seq 60); do sleep 0.25; " + host + " " + cmd + " && break; done; }; true # " + Date.now());
+        if (cmd === "tap" && !inCall) {
+            call = { voice: true, active: true, silent: true, cli: true, state: "live", phase: "listening", you: "", claude: "", talk: [], at: Date.now() };
+            now = Date.now();
+        }
+        waitAgain();
+    }
 
     function span(ms) {
         var m = Math.max(0, Math.round(ms / 60000));
@@ -724,7 +753,7 @@ PlasmoidItem {
         // one whose second half goes back to it.
         Rectangle {
             id: mic
-            visible: root.voice && root.running
+            visible: root.voice && (root.running || root.cliVoice)
             readonly property real side: Math.max(0, panelPart.height - 12)
             readonly property color ink: root.tiles ? root.pills.voice.ink : root.claude ? "#f0eee6" : Kirigami.Theme.textColor
             y: 6; height: side
@@ -760,10 +789,11 @@ PlasmoidItem {
                     onPressAndHold: {
                         if (root.voiceStarting || root.inCall) return;
                         held = true;
-                        root.freshVoice();
+                        root.cliVoice ? root.tapHost("new") : root.freshVoice();
                     }
                     onClicked: {
                         if (held) { held = false; return; }
+                        if (root.cliVoice) { root.tapHost("tap"); return; }
                         root.voiceStarting ? root.cancelVoice() : root.inCall ? root.endVoice() : root.newVoice();
                     }
                 }
