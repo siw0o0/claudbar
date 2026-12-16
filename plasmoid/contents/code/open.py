@@ -698,6 +698,9 @@ def follow(folder="", limit=3 * 3600):
         voice = {}
     first = (voice.get("prompt") or "")[:40]
     words = Words(first, voice.get("session") or "")
+    # The call began when its start was asked for (a follower started again mid-call keeps it all).
+    if 0 < time.time() - float(voice.get("started") or 0) < 6 * 3600:
+        started_at = float(voice["started"])
     caption = None
     place = {"spot": None, "phase": ""}
     phase = ""
@@ -975,7 +978,7 @@ def remember(folder, prompt, session="", back=""):
     os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt, "session": session,
-                   "back": back}, f, ensure_ascii=False)
+                   "back": back, "started": time.time()}, f, ensure_ascii=False)
 
 
 def fresh(prompt):
