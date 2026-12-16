@@ -214,13 +214,14 @@ PlasmoidItem {
     property var call: null
     // A long reply is written at once but said over a while: the bubble shows the sentence being
     // said now, at about the pace of speech from the moment Claude began it.
-    readonly property real speechRate: 14
+    readonly property real speechRate: 17
     property real tick: Date.now()
     Timer { interval: 150; repeat: true; running: root.inCall; onTriggered: root.tick = Date.now() }
     // The newest reply shows word by word as it is said (it is written whole at the start).
     function revealed(text, at) {
         if (!text || !(at > 0)) return text || "";
-        var pos = (tick - at) / 1000 * speechRate;
+        // A little ahead of the voice: the words are there as you hear them, not after.
+        var pos = (tick - at) / 1000 * speechRate + 20;
         if (pos >= text.length) return text;
         var cut = text.indexOf(" ", Math.max(1, Math.floor(pos)));
         return cut < 0 ? text : text.slice(0, cut) + " …";

@@ -787,6 +787,11 @@ for (const w of workspace.windowList())
 if (prev && !claude(prev))
     workspace.windowActivated.connect(w => { if (w && claude(w) && w.keepBelow) workspace.activeWindow = prev; });
 """ % CLAUDE_WINDOW.replace("w.normalWindow", "w && w.normalWindow")
+# During a call: the window stays below the others until you bring it up yourself (a click on it,
+# or in the task manager), which takes it out of keep-below.
+RELEASE_CLAUDE = """const claude = w => %s;
+workspace.windowActivated.connect(w => { if (claude(w) && w.keepBelow) { w.keepBelow = false; workspace.activeWindow = w; } });
+""" % CLAUDE_WINDOW.replace("w.normalWindow", "w && w.normalWindow")
 # After it: back among the other windows, and minimized again when it was (MINIMIZE).
 HIDE_CLAUDE = """for (const w of workspace.windowList())
     if (%s) {
@@ -832,6 +837,7 @@ def show_claude():
 
 
 def hide_claude(minimize):
+    kwin_unload("claudbar-release")
     kwin(HIDE_CLAUDE.replace("MINIMIZE", "true" if minimize else "false"))
 
 
@@ -884,6 +890,25 @@ def keep_current(folder, cli):
             json.dump({"folder": folder, "cli": cli, "local": local}, f)
 
 
+def open_in_window(local, title):
+    """The Talk button of a window that shows this session: a pop-out window with its title, or
+    the main one when the app shows it there."""
+    if not title:
+        return None
+    app = claude_app(Atspi_)
+    if app is None:
+        return None
+    main_shows = shown() == local
+    for index in range(app.get_child_count()):
+        frame = app.get_child_at_index(index)
+        for n in nodes_from_end(frame):
+            if is_button(n) and TALK.match(n.get_name() or "") and showing(n):
+                if document_of(n).startswith(title) and (index > 0 or main_shows):
+                    return n
+                break
+    return None
+
+
 WARM_FILE = os.path.expanduser("~/.cache/claudbar/voice-warm.json")
 
 
@@ -921,10 +946,14 @@ def start_voice(folder, prompt, new=False):
         os.remove(WARM_FILE)  # a warm-up the click now uses
     except OSError:
         pass
+    called = False
     try:
-        return start_voice_(folder, prompt, new)
+        called = start_voice_(folder, prompt, new)
+        return called
     finally:
         kwin_unload("claudbar-guard")
+        if called:
+            kwin(RELEASE_CLAUDE, "claudbar-release", keep=True)
 
 
 def start_voice_(folder, prompt, new=False):
@@ -937,6 +966,11 @@ def start_voice_(folder, prompt, new=False):
     if current:
         cli, local, title = current
         remember(folder, "", cli)
+        # The conversation open in a window already (its own pop-out window, or the main one
+        # showing it): its button straight away, no link, so the main window stays as it is.
+        talk = open_in_window(local, title)
+        if talk is not None and press(talk):
+            return True
         open_url("claude://code/continue?session=%s&source=claudbar" % local)
         if call("", {}, wait=8.0, title=title, focus=local):
             return True
