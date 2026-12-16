@@ -1032,7 +1032,8 @@ CURRENT_FILE = os.path.expanduser("~/.cache/claudbar/voice-current.json")
 
 # Past this much context a voice conversation starts anew: the model reads the whole context at every
 # step, so a long one makes every answer slower (285k tokens took seconds even for "ok").
-CONTEXT_LIMIT = int(os.environ.get("CLAUDBAR_VOICE_CONTEXT", "60000"))
+# A new session already carries ~65k (instructions and tools), so the limit leaves room above that.
+CONTEXT_LIMIT = int(os.environ.get("CLAUDBAR_VOICE_CONTEXT", "130000"))
 
 
 def context_size(folder, cli):
@@ -1146,8 +1147,11 @@ def start_voice(folder, prompt, new=False):
     except OSError:
         pass
     called = False
+    back = shown()
     try:
-        called = start_voice_(folder, prompt, new)
+        called = start_voice_(folder, prompt, new, back)
+        if called:
+            go_back(back)
         return called
     finally:
         kwin_unload("claudbar-guard")
@@ -1155,7 +1159,32 @@ def start_voice(folder, prompt, new=False):
             kwin(RELEASE_CLAUDE, "claudbar-release", keep=True)
 
 
-def start_voice_(folder, prompt, new=False):
+def go_back(back):
+    """The call is on: the main window shows again the session it showed before (the app keeps the
+    call going in its call bar), so starting a call never takes you away from where you were."""
+    try:
+        with open(VOICE_FILE, encoding="utf-8") as f:
+            session = json.load(f).get("session") or ""
+    except (OSError, ValueError):
+        session = ""
+    voice_local = local_id(session) if session else ""
+    if not back or back == voice_local:
+        return
+    time.sleep(0.6)  # the call connects first
+    if shown() == back:
+        return
+    open_url("claude://code/continue?session=%s&source=claudbar" % back)
+    time.sleep(0.8)  # the app takes the focus a moment after a link: the guard is still on
+    # Should the app end the call when its page goes (older versions did), the call comes back.
+    app = claude_app(Atspi_)
+    if app is not None and first_button(app, END, on_screen=False) is None:
+        with open(os.path.expanduser("~/.cache/claudbar/voice-start.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"back": back, "ended_the_call": True}) + "\n")
+        open_url("claude://code/continue?session=%s&source=claudbar" % voice_local)
+        call("", {}, wait=8.0, focus=voice_local)
+
+
+def start_voice_(folder, prompt, new=False, back=""):
     """The call: back in the one voice conversation (it opens and Talk to Claude is pressed), or
     in a new one (with new, or when there is none yet), which becomes the one. A new session is
     made with a starting message first: the app writes a call's words to the session's transcript
@@ -1164,7 +1193,7 @@ def start_voice_(folder, prompt, new=False):
     current = None if new else current_session(folder)
     if current:
         cli, local, title = current
-        remember(folder, "", cli, back=shown())
+        remember(folder, "", cli, back=back)
         # The conversation open in a window already (its own pop-out window, or the main one
         # showing it): its button straight away, no link, so the main window stays as it is.
         talk = open_in_window(local, title)
@@ -1176,17 +1205,17 @@ def start_voice_(folder, prompt, new=False):
     app = claude_app(Atspi_)
     before = talk_buttons(app) if app else {}
     if not prompt:
-        remember(folder, "")
+        remember(folder, "", back=back)
         open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
         return call(folder, before)
     prompt = fresh(prompt)
-    remember(folder, prompt)
+    remember(folder, prompt, back=back)
     open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
     MADE[0] = None
     called = call(folder, before, wait=30.0, prompt=prompt)
     if MADE[0]:
         cli = os.path.basename(MADE[0])[:-len(".jsonl")]
-        remember(folder, prompt, cli)
+        remember(folder, prompt, cli, back=back)
         keep_current(folder, cli)
     return called
 
