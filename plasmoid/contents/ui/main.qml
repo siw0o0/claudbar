@@ -586,7 +586,9 @@ PlasmoidItem {
     // Once at start: remove session files older than a week.
     Component.onCompleted: {
         exec.connectSource("find '" + dir + "/sessions' -name '*.json' -mtime +7 -delete 2>/dev/null; true");
-        hostCheck.connectSource("test -x " + host + " && echo yes; true");
+        // Opt-in only (a file ~/.config/claudbar-voice-cli): Claude Code's dictation has no real
+        // conversation mode, so the desktop app's voice call stays the default.
+        hostCheck.connectSource("test -x " + host + " && test -e \"$HOME/.config/claudbar-voice-cli\" && echo yes; true");
     }
     // Voice through Claude Code's own dictation (claude-hands' voice-host): Claude Code runs unseen in
     // a terminal of its own, a click starts recording at once (~70 ms), quiet after your words sends
