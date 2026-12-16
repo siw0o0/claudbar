@@ -126,9 +126,38 @@ PlasmoidItem {
     // From the click until the call is up (or failed) the tile already shows it as switched on.
     property bool voiceStarting: false
     Timer { interval: 35000; running: root.voiceStarting; onTriggered: root.voiceStarting = false }
+    // The pointer on the tile gets the call's page ready (open.py --warm: Claude's window below
+    // the others, on the voice conversation), so a click only presses Talk to Claude. Not while
+    // Claude's window is in use. Without a click within 4 s it goes back (open.py --cool).
+    property bool warmed: false
+    function hoverMic(inside) {
+        if (inside) {
+            coolDown.stop();
+            if (warmed || inCall || voiceStarting || claudeInFront() || claudeRow() < 0) return;
+            rememberWindows();
+            warmed = true;
+            warmer.connectSource(py + " --warm " + quote(voiceFolder) + "; true # " + Date.now());
+        } else if (warmed && !inCall && !voiceStarting) {
+            coolDown.restart();
+        }
+    }
+    Timer {
+        id: coolDown
+        interval: 4000
+        onTriggered: {
+            if (!root.warmed || root.inCall || root.voiceStarting) return;
+            root.warmed = false;
+            warmer.connectSource(root.py + " --cool" + (root.claudeWasMinimized ? " --minimize" : "") + "; true # " + Date.now());
+            root.claudeWasMinimized = false;
+        }
+    }
+    P5Support.DataSource { id: warmer; engine: "executable"; onNewData: (source) => disconnectSource(source) }
     function startVoice(args) {
         voiceStarting = true;
-        rememberWindows();
+        coolDown.stop();
+        // A warm-up already noted the windows as they were before it.
+        if (!warmed) rememberWindows();
+        warmed = false;
         voiceCommand = py + " " + args + "; true";
         launcher.connectSource(voiceCommand);
         root.expanded = false;
@@ -675,6 +704,7 @@ PlasmoidItem {
                     icon: root.inCall ? "call-stop-symbolic" : "audio-input-microphone-symbolic"
                     tip: root.voiceStarting ? T.tr("Cancel") : root.inCall ? T.tr("End the call")
                         : T.tr("Click: talk") + "\n" + T.tr("Hold: new conversation")
+                    onContainsMouseChanged: root.hoverMic(containsMouse)
                     onPressAndHold: {
                         if (root.voiceStarting || root.inCall) return;
                         held = true;

@@ -130,6 +130,28 @@ def nodes(o, depth=0):
         yield from nodes(child, depth + 1)
 
 
+def nodes_from_end(o, depth=0):
+    """Every node under o, last first: the prompt box and its buttons are at the end of the page,
+    so a search for them stops after a small part of the tree (~12 ms instead of ~140 ms)."""
+    if o is None or depth > 80:
+        return
+    for i in range(o.get_child_count() - 1, -1, -1):
+        try:
+            child = o.get_child_at_index(i)
+        except Exception:
+            continue
+        yield from nodes_from_end(child, depth + 1)
+    yield o
+
+
+def first_button(app, pattern, on_screen=True):
+    for frame_index in range(app.get_child_count()):
+        for n in nodes_from_end(app.get_child_at_index(frame_index)):
+            if is_button(n) and pattern.match(n.get_name() or "") and (not on_screen or showing(n)):
+                return n
+    return None
+
+
 def text_of(n):
     try:
         return Atspi_.Text.get_text(n, 0, -1) if n.get_text_iface() is not None else ""
@@ -297,11 +319,16 @@ def call(folder, before, wait=25.0, dry=False, prompt="", talk=True, title="", f
                 # sessions share their titles, so the page alone cannot tell them apart).
                 time.sleep(0.03)
                 continue
-            found = talk_buttons(app)
-            if title:
-                # The session's page, known by its title: no need to tell it from the one before.
-                new = [n for n, doc in found.values() if doc.startswith(title)]
+            if focus or title:
+                # The session's page (the app shows it now, or it is known by its title): its
+                # button is the first from the end, no need to tell it from the one before.
+                talk = first_button(app, TALK)
+                doc = document_of(talk) if talk is not None else ""
+                found = {talk.path: (talk, doc)} if talk is not None else {}
+                new = [talk] if talk is not None and (not title or doc.startswith(title)) else []
             else:
+                found = talk_buttons(app)
+            if not (focus or title):
                 new = [n for key, (n, doc) in found.items() if key not in before or before[key][1] != doc]
             what = {"talk": [doc for n, doc in found.values()], "new": len(new), "sent": sent_in is not None}
             if what != seen:
@@ -620,7 +647,7 @@ def follow(folder="", limit=3 * 3600):
                 app = claude_app(Atspi_)
                 # Only a button on screen: the window keeps the page of a call that ended (its
                 # page went out of view) with the button hidden in it.
-                end_button = next(buttons(app, END), None) if app else None
+                end_button = first_button(app, END) if app else None
                 muted = False
                 if end_button is not None:
                     doc = end_button
@@ -660,7 +687,7 @@ def follow(folder="", limit=3 * 3600):
                 note(over={"recording": recording, "end_button": end_button is not None})
                 break
             if not state:
-                time.sleep(0.02)
+                time.sleep(0.01)
                 continue
             you, claude, claude_at, talk = words.read(folder, started_at)
             path = words.key[0] if words.key else None
@@ -678,7 +705,7 @@ def follow(folder="", limit=3 * 3600):
                 last, written = current, now
         except Exception as error:  # a node gone mid-read, a file mid-write: try again
             note(error=repr(error))
-        time.sleep(0.02)
+        time.sleep(0.01)
     note(end=True)
     write_call({"active": False, "state": "", "you": "", "claude": "", "talk": []})
 
@@ -700,10 +727,10 @@ def end_call(folder=""):
 
     def gone():
         app_ = claude_app(Atspi_)
-        return app_ is not None and next(buttons(app_, END, on_screen=False), None) is None
+        return app_ is not None and first_button(app_, END, on_screen=False) is None
 
     app = claude_app(Atspi_)
-    b = next(buttons(app, END, on_screen=False), None) if app else None
+    b = first_button(app, END, on_screen=False) if app else None
     note(found=b is not None)
     if b is not None:
         pressed = press(b)
@@ -730,7 +757,7 @@ def end_call(folder=""):
     end = time.monotonic() + 4
     while time.monotonic() < end:
         app = claude_app(Atspi_)
-        b = next(buttons(app, END, on_screen=False), None) if app else None
+        b = first_button(app, END, on_screen=False) if app else None
         if b is not None:
             press(b)
         time.sleep(0.3)
@@ -769,30 +796,31 @@ HIDE_CLAUDE = """for (const w of workspace.windowList())
 """ % CLAUDE_WINDOW
 
 
-KWIN_BUS = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
+def kwin_call(path, iface, method, signature=None, args=None):
+    """KWin over D-Bus in this process (a gdbus process per call took ~10 ms each)."""
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync("org.kde.KWin", path, iface, method,
+                              GLib.Variant(signature, args) if signature else None, None, 0, 2000, None)
+        return reply.unpack() if reply is not None else ()
+    except Exception:
+        return ()
 
 
 def kwin_unload(name):
-    try:
-        subprocess.run(KWIN_BUS + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", name], capture_output=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    kwin_call("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", (name,))
 
 
 def kwin(script, name="claudbar-window", keep=False):
-    """Runs a short KWin script over D-Bus; unloaded at once unless keep (then kwin_unload(name))."""
+    """Runs a short KWin script; unloaded at once unless keep (then kwin_unload(name))."""
     path = os.path.expanduser("~/.cache/claudbar/%s.js" % name)
     with open(path, "w", encoding="utf-8") as f:
         f.write(script)
     kwin_unload(name)
-    try:
-        out = subprocess.run(KWIN_BUS + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, name],
-                             capture_output=True, timeout=3, text=True).stdout
-        number = re.search(r"-?\d+", out or "")
-        if number and int(number.group()) >= 0:
-            subprocess.run(KWIN_BUS + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    number = (kwin_call("/Scripting", "org.kde.kwin.Scripting", "loadScript", "(ss)", (path, name)) or (-1,))[0]
+    if isinstance(number, int) and number >= 0:
+        kwin_call("/Scripting/Script%d" % number, "org.kde.kwin.Script", "run")
     if not keep:
         kwin_unload(name)
 
@@ -856,7 +884,43 @@ def keep_current(folder, cli):
             json.dump({"folder": folder, "cli": cli, "local": local}, f)
 
 
+WARM_FILE = os.path.expanduser("~/.cache/claudbar/voice-warm.json")
+
+
+def warm(folder):
+    """The pointer is on the tile: the call's page gets ready before the click. Claude's window
+    comes back below the others (with the focus guard) and shows the voice conversation, so a
+    click only has to press Talk to Claude. cool() undoes it when no click comes."""
+    back = shown()
+    show_claude()
+    current = current_session(folder)
+    with open(WARM_FILE, "w", encoding="utf-8") as f:
+        json.dump({"back": back, "local": current[1] if current else ""}, f)
+    if current and back != current[1]:
+        open_url("claude://code/continue?session=%s&source=claudbar" % current[1])
+
+
+def cool(minimize):
+    """No click after warm(): the window shows again the session it showed, and goes back."""
+    try:
+        with open(WARM_FILE, encoding="utf-8") as f:
+            state = json.load(f)
+        os.remove(WARM_FILE)
+    except (OSError, ValueError):
+        state = {}
+    back, local = state.get("back"), state.get("local")
+    if back and local and back != local and shown() == local:
+        open_url("claude://code/continue?session=%s&source=claudbar" % back)
+        time.sleep(0.3)
+    kwin_unload("claudbar-guard")
+    hide_claude(minimize)
+
+
 def start_voice(folder, prompt, new=False):
+    try:
+        os.remove(WARM_FILE)  # a warm-up the click now uses
+    except OSError:
+        pass
     try:
         return start_voice_(folder, prompt, new)
     finally:
@@ -925,6 +989,14 @@ def main():
                     pass
             time.sleep(0.01)
         print(have)
+        return
+    if sys.argv[1:2] == ["--warm"]:
+        folder = os.path.abspath(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 else ""
+        if folder:
+            warm(folder)
+        return
+    if sys.argv[1:2] == ["--cool"]:
+        cool("--minimize" in sys.argv[2:])
         return
     if sys.argv[1:2] == ["--hide-claude"]:
         hide_claude("--minimize" in sys.argv[2:])
