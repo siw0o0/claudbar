@@ -6,19 +6,22 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = remove ]; then
-  rm -f /usr/local/lib/claudbar/claudbar-capture /usr/local/share/applications/claudbar-capture.desktop
+  rm -f /usr/libexec/claudbar/claudbar-capture /usr/share/applications/claudbar-capture.desktop
+  rm -rf /usr/local/lib/claudbar; rm -f /usr/local/share/applications/claudbar-capture.desktop
   echo "claudbar-capture removed."
   exit 0
 fi
 [ -x "$here/claudbar-capture" ] || gcc -O2 -Wall -o "$here/claudbar-capture" "$here/claudbar-capture.c" $(pkg-config --cflags --libs gio-2.0 gio-unix-2.0)
-install -d /usr/local/lib/claudbar /usr/local/share/applications
-install -m 0755 -o root -g root "$here/claudbar-capture" /usr/local/lib/claudbar/claudbar-capture
-cat > /usr/local/share/applications/claudbar-capture.desktop <<DESKTOP
+# In folders only root may write all the way up (/usr/local is often the user's).
+install -d -m 0755 -o root -g root /usr/libexec/claudbar
+rm -rf /usr/local/lib/claudbar; rm -f /usr/local/share/applications/claudbar-capture.desktop
+install -m 0755 -o root -g root "$here/claudbar-capture" /usr/libexec/claudbar/claudbar-capture
+cat > /usr/share/applications/claudbar-capture.desktop <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Claudbar capture
 Comment=Shots of Claude's window for Claudbar's voice bubble (Claude's windows only)
-Exec=/usr/local/lib/claudbar/claudbar-capture
+Exec=/usr/libexec/claudbar/claudbar-capture
 NoDisplay=true
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 DESKTOP

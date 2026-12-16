@@ -61,7 +61,7 @@ def split(text):
     return ("words", text) if text else ("", "")
 
 
-CAPTURE = "/usr/local/lib/claudbar/claudbar-capture"
+CAPTURE = "/usr/libexec/claudbar/claudbar-capture"
 
 
 def claude_window():

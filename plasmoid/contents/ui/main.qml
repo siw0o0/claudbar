@@ -591,7 +591,7 @@ PlasmoidItem {
     // Voice through Claude Code's own dictation (claude-hands' voice-host): Claude Code runs unseen in
     // a terminal of its own, a click starts recording at once (~70 ms), quiet after your words sends
     // them, and Claude answers in writing, as Skydive works. Without the host, calls in the desktop app.
-    readonly property string host: "/usr/local/lib/claude-hands/voice-host"
+    readonly property string host: "/usr/libexec/claude-hands/voice-host"
     property bool cliVoice: false
     P5Support.DataSource {
         id: hostCheck
