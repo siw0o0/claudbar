@@ -221,13 +221,27 @@ const resume = async ($: EngineInterface) => {
 // Voice conversations: the widget's microphone starts sessions in one folder (it names the folder
 // and the sidebar section in voice.json). Such a session files itself under that section of the
 // desktop app's sidebar on its first turn; the app makes a session only once a call passes it a request.
+// It also switches itself to a fast model and low effort (voice.json's model and effort, Haiku and low
+// by default): the app takes the model from its own picker, not from the folder's settings, and in a
+// call every second of thinking is heard as silence.
 let filed = false
 const fileVoice = async ($: EngineInterface) => {
   if (filed) return
   filed = true
   try {
-    const voice = JSON.parse(await $.fs.read(`${await cache($)}/voice.json`)) as { folder?: string; section?: string }
+    const voice = JSON.parse(await $.fs.read(`${await cache($)}/voice.json`)) as {
+      folder?: string
+      section?: string
+      model?: string
+      effort?: string
+    }
     if (!voice.folder || !voice.section || (await $.session.cwd()) !== voice.folder) return
+    await $.mcp
+      .call('ccd_session_mgmt', 'set_session_model', { session_id: 'self', model: voice.model ?? 'claude-haiku-5-5' })
+      .catch(() => undefined)
+    await $.mcp
+      .call('ccd_session_mgmt', 'set_session_effort', { session_id: 'self', effort: voice.effort ?? 'low' })
+      .catch(() => undefined)
     const made = await $.mcp.call('ccd_sidebar', 'create_section', { name: voice.section })
     const text = made.content.map(b => (b as { text?: string }).text ?? '').join(' ')
     const id = /"id"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? /\b(cg-[0-9a-f-]+)/.exec(text)?.[1]
