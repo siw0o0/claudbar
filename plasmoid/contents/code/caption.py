@@ -86,7 +86,8 @@ def claude_window():
     call("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "(s)", ("claudbar-window-id",))
     out = subprocess.run(["journalctl", "--user", "--since", since, "--no-pager", "-o", "cat"],
                          capture_output=True, text=True, timeout=5).stdout
-    ids = [line.split()[1] for line in out.splitlines() if line.startswith(marker + " ")]
+    lines = [line[4:] if line.startswith("js: ") else line for line in out.splitlines()]
+    ids = [line.split()[1] for line in lines if line.startswith(marker + " ")]
     return ids[-1] if ids else None
 
 
