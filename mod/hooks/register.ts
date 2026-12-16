@@ -234,6 +234,7 @@ const fileVoice = async ($: EngineInterface) => {
       section?: string
       model?: string
       effort?: string
+      style?: string
     }
     if (!voice.folder || !voice.section || (await $.session.cwd()) !== voice.folder) return
     await $.mcp
@@ -242,6 +243,11 @@ const fileVoice = async ($: EngineInterface) => {
     await $.mcp
       .call('ccd_session_mgmt', 'set_session_effort', { session_id: 'self', effort: voice.effort ?? 'low' })
       .catch(() => undefined)
+    // The folder's own output style (one line of result, said aloud), when the folder has one.
+    if (voice.style !== '')
+      await $.mcp
+        .call('ccd_session_mgmt', 'set_session_output_style', { session_id: 'self', style: voice.style ?? 'Głos' })
+        .catch(() => undefined)
     const made = await $.mcp.call('ccd_sidebar', 'create_section', { name: voice.section })
     const text = made.content.map(b => (b as { text?: string }).text ?? '').join(' ')
     const id = /"id"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? /\b(cg-[0-9a-f-]+)/.exec(text)?.[1]
