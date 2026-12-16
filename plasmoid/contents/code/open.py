@@ -395,6 +395,7 @@ def last_words(path, since="", skip=""):
     you = claude = ""
     you_at = claude_at = ""
     said = {"User": ("", ""), "Claude": ("", "")}
+    talk = []
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -403,7 +404,7 @@ def last_words(path, since="", skip=""):
             # Read from the middle of the file, the first line is cut: it is left out.
             tail = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
     except OSError:
-        return "", "", ""
+        return "", "", "", []
     for line in tail:
         try:
             o = json.loads(line)
@@ -414,8 +415,11 @@ def last_words(path, since="", skip=""):
             m = VOICE_LINE.search(o.get("content") or "")
             if m:
                 at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
-                if at >= since and at >= said[m.group(1)][1]:
-                    said[m.group(1)] = (o["content"][m.end():].strip(), at)
+                if at >= since:
+                    text = o["content"][m.end():].strip()
+                    talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
+                    if at >= said[m.group(1)][1]:
+                        said[m.group(1)] = (text, at)
             continue
         if kind == "last-prompt" and o.get("lastPrompt"):
             you = o["lastPrompt"]
@@ -442,7 +446,8 @@ def last_words(path, since="", skip=""):
     # A reply older than the last thing you said belongs to the question before: Claude is on it.
     if you_at and claude_at and claude_at < you_at:
         claude = claude_at = ""
-    return plain(you), plain(claude), claude_at
+    talk.sort(key=lambda t: t[2])
+    return plain(you), plain(claude), claude_at, talk[-80:]
 
 
 def latest(text, size=320):
@@ -458,7 +463,7 @@ class Words:
 
     def __init__(self, skip=""):
         self.key = None
-        self.value = ("", "", "")
+        self.value = ("", "", "", [])
         self.skip = skip
 
     def read(self, folder, since):
@@ -468,7 +473,7 @@ class Words:
         except OSError:
             stat = None
         if stat is None or stat.st_mtime < since - 5:
-            return "", "", ""
+            return "", "", "", []
         key = (path, stat.st_mtime_ns, stat.st_size)
         if key != self.key:
             began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
@@ -530,17 +535,26 @@ def claude_audio():
     return recording, playing
 
 
+def millis(stamp):
+    try:
+        return int(datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000)
+    except (ValueError, AttributeError):
+        return 0
+
+
 def follow(folder="", limit=3 * 3600):
-    """Writes the call's state and words until it ends. The call is on while the app shows its
-    End call button or Claude records from the microphone; it is over 2 s after neither (45 s at
-    the start). Every change of what it sees goes to voice-debug.jsonl."""
+    """Writes the call's state and words until it ends. The words come from the session's
+    transcript, checked every 0.1 s (the app writes each utterance there ~0.1 s after it is said);
+    whether the call is on (the app shows its End call button, or Claude records from the
+    microphone) is checked once a second, since reading the window takes ~0.2 s. The call is over
+    2 s after neither (45 s at the start). Every change of what it sees goes to voice-debug.jsonl."""
     start = time.monotonic()
     started_at = time.time()
     on_at = None
     last = None
     written = 0
-    heard_at = -10.0
-    recording = False
+    checked_at = -10.0
+    state = ""
     seen = None
     log = open(DEBUG_FILE, "w", encoding="utf-8")
     try:
@@ -552,62 +566,56 @@ def follow(folder="", limit=3 * 3600):
     words = Words(first)
 
     def note(**what):
-        log.write(json.dumps(dict(t=round(time.monotonic() - start, 1), **what), ensure_ascii=False) + "\n")
+        log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
         log.flush()
 
     while time.monotonic() - start < limit:
         now = time.monotonic()
         try:
-            app = claude_app(Atspi_)
-            end_button = next(buttons(app, END, on_screen=False), None) if app else None
-            if now - heard_at >= 1:
-                recording, heard_at = claude_audio()[0], now
-            state = ""
-            doc = None
-            if end_button is not None:
-                doc = end_button
-                while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
-                    doc = doc.get_parent()
-                names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
-                state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
-            elif recording:
-                state = "live"
-            what = {"app": app is not None, "end_button": end_button is not None, "recording": recording}
-            if what != seen:
-                note(**what)
-                seen = what
-            if state:
-                on_at = now
-            elif (on_at is not None and now - on_at > 2) or (on_at is None and now - start > 45):
-                break
-            else:
-                time.sleep(0.25)
+            if now - checked_at >= 1:
+                checked_at = now
+                app = claude_app(Atspi_)
+                end_button = next(buttons(app, END, on_screen=False), None) if app else None
+                recording = claude_audio()[0]
+                state = ""
+                if end_button is not None:
+                    doc = end_button
+                    while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
+                        doc = doc.get_parent()
+                    names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
+                    state = "muted" if any(re.match(r"^turn on microphone$", t, re.I) for t in names) else "live"
+                elif recording:
+                    state = "live"
+                what = {"app": app is not None, "end_button": end_button is not None, "recording": recording}
+                if what != seen:
+                    note(**what)
+                    seen = what
+                if state:
+                    on_at = now
+                elif (on_at is not None and now - on_at > 2) or (on_at is None and now - start > 45):
+                    break
+            if not state:
+                time.sleep(0.1)
                 continue
-            # The words from the session's transcript, where the app writes each utterance of the
-            # call as it is said (the session exists before the call starts).
-            you, claude, claude_at = words.read(folder, started_at)
+            you, claude, claude_at, talk = words.read(folder, started_at)
             path = words.key[0] if words.key else None
             session = os.path.basename(path)[:-len(".jsonl")] if path else ""
-            # The whole reply and when Claude began to say it: the widget shows the part being
-            # said now, at the pace of speech (the app writes a long reply at once).
-            began = 0
-            if claude_at:
-                try:
-                    began = int(datetime.datetime.fromisoformat(claude_at.replace("Z", "+00:00")).timestamp() * 1000)
-                except ValueError:
-                    began = 0
+            # The whole conversation of this call for the bubble (it scrolls), and when Claude began
+            # its last reply: the widget reveals it at the pace of speech (it is written at once).
             current = {"active": True, "state": state, "you": latest(you, 200), "claude": claude[:4000],
-                       "claude_at": began, "session": session}
+                       "claude_at": millis(claude_at), "session": session,
+                       "talk": [[who, text[:4000], millis(at)] for who, text, at in talk]}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
                 write_call(dict(current))
+                if current != last:
+                    note(write={k: current[k] for k in ("state", "you", "claude")}, lines=len(current["talk"]))
                 last, written = current, now
-                note(write=current)
         except Exception as error:  # a node gone mid-read, a file mid-write: try again
             note(error=repr(error))
-        time.sleep(0.25)
+        time.sleep(0.1)
     note(end=True)
-    write_call({"active": False, "state": "", "you": "", "claude": ""})
+    write_call({"active": False, "state": "", "you": "", "claude": "", "talk": []})
 
 
 

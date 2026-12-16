@@ -162,20 +162,16 @@ PlasmoidItem {
     // said now, at about the pace of speech from the moment Claude began it.
     readonly property real speechRate: 14
     property real tick: Date.now()
-    Timer { interval: 400; repeat: true; running: root.inCall; onTriggered: root.tick = Date.now() }
-    function spokenPart(text, at) {
-        var size = 260;
-        if (!text || text.length <= size) return text || "";
-        var cut = t => t.length > size ? t.slice(0, t.lastIndexOf(" ", size)) + " …" : t;
-        var pos = at > 0 ? Math.max(0, (tick - at) / 1000 * speechRate) : text.length;
-        if (pos >= text.length) {
-            var tail = text.slice(-size);
-            return "… " + tail.slice(tail.indexOf(" ") + 1);
-        }
-        var start = 0, re = /[.!?…:;]\s+/g, m;
-        while ((m = re.exec(text)) && m.index + m[0].length <= pos) start = m.index + m[0].length;
-        return (start > 0 ? "… " : "") + cut(text.slice(start));
+    Timer { interval: 150; repeat: true; running: root.inCall; onTriggered: root.tick = Date.now() }
+    // The newest reply shows word by word as it is said (it is written whole at the start).
+    function revealed(text, at) {
+        if (!text || !(at > 0)) return text || "";
+        var pos = (tick - at) / 1000 * speechRate;
+        if (pos >= text.length) return text;
+        var cut = text.indexOf(" ", Math.max(1, Math.floor(pos)));
+        return cut < 0 ? text : text.slice(0, cut) + " …";
     }
+    readonly property var talkLines: call && call.active && call.talk ? call.talk : []
     // A new conversation's title comes from its starting message (the same for all of them): the
     // first thing you say names it on the bar and in the clock's list, unless it has a name.
     onCallChanged: {
@@ -298,7 +294,7 @@ PlasmoidItem {
     }
     Timer {
         // Often while Claude runs, rarely otherwise (only to catch a terminal session).
-        interval: root.inCall ? 250 : root.running ? 1500 : 10000
+        interval: root.inCall ? 100 : root.running ? 1500 : 10000
         repeat: true; running: true; triggeredOnStart: true
         onTriggered: { folder.folder = ""; folder.folder = "file://" + root.dir + "/sessions"; }
     }
@@ -733,7 +729,9 @@ PlasmoidItem {
                 }
             }
 
-            // The call's words in a see-through bubble above the tile; it takes no clicks or focus.
+            // The call in a bubble above the tile: the whole conversation, scrolled with the wheel; it
+            // keeps to the newest line until you scroll up, and back once you scroll to the end.
+            // It takes no focus.
             PlasmaCore.Dialog {
                 id: bubble
                 visualParent: mic
@@ -741,54 +739,51 @@ PlasmoidItem {
                 type: PlasmaCore.Dialog.Notification
                 flags: Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
                 backgroundHints: PlasmaCore.Dialog.NoBackground
-                outputOnly: true
                 hideOnWindowDeactivate: false
                 visible: root.inCall
                 mainItem: Rectangle {
-                    readonly property real most: Kirigami.Units.gridUnit * 34
-                    width: Math.min(most, Math.max(bubbleYou.implicitWidth, bubbleClaude.implicitWidth, bubbleState.implicitWidth) + 40)
-                    height: bubbleColumn.implicitHeight + 28
+                    readonly property real tall: Kirigami.Units.gridUnit * 16
+                    width: Kirigami.Units.gridUnit * 34
+                    height: Math.min(tall, bubbleState.implicitHeight + talkView.contentHeight + 40)
                     radius: 18
-                    color: Qt.rgba(0.07, 0.065, 0.06, 0.9)
+                    color: Qt.rgba(0.07, 0.065, 0.06, 0.96)
                     border.width: 1
                     border.color: "#d97757"
-                    Column {
-                        id: bubbleColumn
-                        anchors.fill: parent; anchors.margins: 14; anchors.leftMargin: 20; anchors.rightMargin: 20
-                        spacing: 6
-                        PlasmaComponents3.Label {
-                            id: bubbleState
-                            text: root.voiceStarting ? T.tr("Connecting…")
-                                : root.call && root.call.you && !root.call.claude ? T.tr("Claude is answering…") : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
-                                : root.call.state === "speaking" ? T.tr("Call on · Claude is speaking")
-                                : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
-                            visible: text !== ""
-                            color: "#e8896b"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
-                            font.bold: true
-                        }
-                        // What you said last, then Claude's reply to it.
-                        PlasmaComponents3.Label {
-                            id: bubbleYou
-                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 34 - 40)
-                            text: root.call && root.call.you ? T.tr("You") + ": " + root.call.you : ""
-                            visible: text !== ""
+                    PlasmaComponents3.Label {
+                        id: bubbleState
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14; leftMargin: 20; rightMargin: 20 }
+                        text: root.voiceStarting ? T.tr("Connecting…")
+                            : root.talkLines.length && root.talkLines[root.talkLines.length - 1][0] === "you" ? T.tr("Claude is answering…")
+                            : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
+                            : root.call.state === "speaking" ? T.tr("Call on · Claude is speaking")
+                            : root.call.state === "muted" ? T.tr("Call on · microphone off") : root.call.state
+                        color: "#e8896b"
+                        font.bold: true
+                    }
+                    ListView {
+                        id: talkView
+                        anchors { left: parent.left; right: parent.right; top: bubbleState.bottom; bottom: parent.bottom
+                                  topMargin: 6; leftMargin: 20; rightMargin: 10; bottomMargin: 14 }
+                        clip: true
+                        spacing: 8
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: root.talkLines.length
+                        // Following the newest line until scrolled up; scrolling back down follows again.
+                        property bool following: true
+                        onMovementEnded: following = atYEnd
+                        onContentHeightChanged: if (following) positionViewAtEnd()
+                        onCountChanged: if (following) positionViewAtEnd()
+                        PlasmaComponents3.ScrollBar.vertical: PlasmaComponents3.ScrollBar {}
+                        delegate: PlasmaComponents3.Label {
+                            required property int index
+                            readonly property var line: root.talkLines[index] || ["", "", 0]
+                            readonly property bool claude: line[0] === "claude"
+                            width: talkView.width - 14
                             wrapMode: Text.Wrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
-                            color: "#d8cbb8"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
-                        }
-                        PlasmaComponents3.Label {
-                            id: bubbleClaude
-                            width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 34 - 40)
-                            text: root.call && root.call.claude ? "Claude: " + root.spokenPart(root.call.claude, root.call.claude_at || 0) : ""
-                            visible: text !== ""
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 6
-                            elide: Text.ElideRight
-                            color: "#ffffff"
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.25
+                            text: (claude ? "Claude" : T.tr("You")) + ": "
+                                + (claude && index === talkView.count - 1 ? root.revealed(line[1], line[2]) : line[1])
+                            color: claude ? "#ffffff" : "#d8cbb8"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * (claude ? 1.15 : 1.05)
                         }
                     }
                 }
