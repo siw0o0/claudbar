@@ -589,6 +589,32 @@ def claude_audio():
     return recording, playing
 
 
+def prompt_place(end_button):
+    """Where the call's prompt box shows its text, in page coordinates: while you talk your words
+    show there as they are recognized (read off the window's image by caption.py)."""
+    doc = end_button
+    while doc is not None and doc.get_role() != Atspi_.Role.DOCUMENT_WEB:
+        doc = doc.get_parent()
+    box = end_button
+    for _ in range(12):
+        box = box.get_parent() if box is not None else None
+        if box is None or doc is None:
+            return None
+        entry = next((n for n in nodes(box) if n.get_role() == Atspi_.Role.ENTRY), None)
+        if entry is not None:
+            break
+    ext = lambda n: Atspi_.Component.get_extents(n, Atspi_.CoordType.WINDOW)
+    d, e = ext(doc), ext(entry)
+    # The text ends where the buttons inside the box begin (microphone, End call, send).
+    right = e.x + e.width
+    for n in nodes(box):
+        if is_button(n) and showing(n):
+            b = ext(n)
+            if b.x > e.x + 60 and b.y < e.y + e.height and b.y + b.height > e.y:
+                right = min(right, b.x)
+    return {"window": (d.width, d.height), "prompt": (e.x - d.x, e.y - d.y - 3, max(10, right - e.x - 4), e.height + 6)}
+
+
 def millis(stamp):
     try:
         return int(datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000)
@@ -624,6 +650,9 @@ def follow(folder="", limit=3 * 3600):
         voice = {}
     first = (voice.get("prompt") or "")[:40]
     words = Words(first, voice.get("session") or "")
+    caption = None
+    place = {"spot": None}
+    phase = ""
 
     def note(**what):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
@@ -655,6 +684,22 @@ def follow(folder="", limit=3 * 3600):
                         doc = doc.get_parent()
                     names = [t for role, t in (lines_of(doc) if doc is not None else []) if role == "button"]
                     muted = any(re.match(r"^turn on microphone$", t, re.I) for t in names)
+                    try:
+                        place["spot"] = prompt_place(end_button)
+                    except Exception:
+                        place["spot"] = None
+                    # Your words as you say them: read off the window's image while the call's
+                    # page shows (the page hides them from this bus).
+                    if caption is None and place["spot"]:
+                        try:
+                            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                            import caption as caption_module
+                            caption = caption_module.Caption(lambda: place["spot"])
+                            note(caption="started")
+                        except Exception as error:
+                            note(caption=repr(error))
+                else:
+                    place["spot"] = None
                 seen_end = seen_end or end_button is not None
                 what = {"app": app is not None, "end_button": end_button is not None, "recording": recording, "muted": muted}
                 if what != seen:
@@ -694,8 +739,13 @@ def follow(folder="", limit=3 * 3600):
             session = os.path.basename(path)[:-len(".jsonl")] if path else ""
             # The whole conversation of this call for the bubble (it scrolls), and when Claude began
             # its last reply: the widget reveals it at the pace of speech (it is written at once).
+            live = ""
+            if caption is not None:
+                phase, heard = caption.live
+                if phase == "words" and place["spot"] and time.time() - caption.read_at < 4:
+                    live = heard
             current = {"active": True, "state": state, "you": latest(you, 200), "claude": claude[:4000],
-                       "claude_at": millis(claude_at), "session": session,
+                       "claude_at": millis(claude_at), "session": session, "live": latest(live, 200), "phase": phase,
                        "talk": [[who, text[:4000], millis(at)] for who, text, at in talk]}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
@@ -707,6 +757,10 @@ def follow(folder="", limit=3 * 3600):
             note(error=repr(error))
         time.sleep(0.01)
     note(end=True)
+    if caption is not None:
+        caption.stop()
+        if caption.error:
+            note(caption_error=caption.error)
     write_call({"active": False, "state": "", "you": "", "claude": "", "talk": []})
 
 
@@ -859,13 +913,14 @@ def hide_claude(minimize):
     kwin(HIDE_CLAUDE.replace("MINIMIZE", "true" if minimize else "false"))
 
 
-def remember(folder, prompt, session=""):
+def remember(folder, prompt, session="", back=""):
     """For the Claudbar mod (sessions in this folder file themselves under this sidebar section)
     and the follower (the call's session, whose transcript it reads; the starting message is no
     talk)."""
     os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt, "session": session}, f, ensure_ascii=False)
+        json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt, "session": session,
+                   "back": back}, f, ensure_ascii=False)
 
 
 def fresh(prompt):
@@ -991,7 +1046,7 @@ def start_voice_(folder, prompt, new=False):
     current = None if new else current_session(folder)
     if current:
         cli, local, title = current
-        remember(folder, "", cli)
+        remember(folder, "", cli, back=shown())
         # The conversation open in a window already (its own pop-out window, or the main one
         # showing it): its button straight away, no link, so the main window stays as it is.
         talk = open_in_window(local, title)
@@ -1057,6 +1112,17 @@ def main():
         return
     if sys.argv[1:2] == ["--cool"]:
         cool("--minimize" in sys.argv[2:])
+        return
+    if sys.argv[1:2] == ["--back"]:
+        # You came to Claude during a call: its window shows again the session it showed before
+        # the call (the call goes on in the app's call bar).
+        try:
+            with open(VOICE_FILE, encoding="utf-8") as f:
+                back = json.load(f).get("back") or ""
+        except (OSError, ValueError):
+            back = ""
+        if back and shown() != back:
+            open_url("claude://code/continue?session=%s&source=claudbar" % back)
         return
     if sys.argv[1:2] == ["--ready"]:
         ready_claude()

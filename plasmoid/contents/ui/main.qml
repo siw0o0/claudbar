@@ -151,10 +151,17 @@ PlasmoidItem {
         hoverMic(micHover || barHover);
     }
     // You bringing Claude up during a warm-up: it goes back to the session it showed at once.
+    // Coming to Claude during a call: its window shows again the session it showed before (the call
+    // goes on in the app's call bar), once per call.
+    property bool wentBack: false
     Connections {
         target: tasks
         function onActiveTaskChanged() {
             if (root.warmed && !root.voiceStarting && !root.inCall && root.claudeInFront()) coolDown.triggered();
+            if (root.inCall && !root.voiceStarting && !root.wentBack && root.claudeInFront()) {
+                root.wentBack = true;
+                windower.connectSource(root.py + " --back; true # " + Date.now());
+            }
         }
     }
     // Only a pointer that stays a moment: passing over on the way elsewhere is no hover.
@@ -237,7 +244,7 @@ PlasmoidItem {
             root.waitAgain();
         }
     }
-    onInCallChanged: waitAgain()
+    onInCallChanged: { waitAgain(); if (!inCall) wentBack = false; }
     // The first message makes the session (and its transcript, where the call's words go) before
     // the call starts; the bubble leaves it and its reply out.
     function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
@@ -790,6 +797,9 @@ PlasmoidItem {
                         id: bubbleState
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14; leftMargin: 20; rightMargin: 20 }
                         text: root.voiceStarting ? T.tr("Connecting…")
+                            : root.call && root.call.live ? T.tr("Call on · listening")
+                            : root.call && (root.call.phase === "processing" || root.call.phase === "thinking") ? T.tr("Claude is answering…")
+                            : root.call && root.call.phase === "speaking" ? T.tr("Call on · Claude is speaking")
                             : root.talkLines.length && root.talkLines[root.talkLines.length - 1][0] === "you" ? T.tr("Claude is answering…")
                             : !root.call || !root.call.state ? "" : root.call.state === "live" ? T.tr("Call on · listening")
                             : root.call.state === "speaking" ? T.tr("Call on · Claude is speaking")
@@ -811,6 +821,19 @@ PlasmoidItem {
                         onContentHeightChanged: if (following) positionViewAtEnd()
                         onCountChanged: if (following) positionViewAtEnd()
                         PlasmaComponents3.ScrollBar.vertical: PlasmaComponents3.ScrollBar {}
+                        // Your words while you say them (read off Claude's window), until the
+                        // transcript has the whole sentence.
+                        footer: PlasmaComponents3.Label {
+                            width: talkView.width - 14
+                            visible: text !== ""
+                            height: visible ? implicitHeight + 8 : 0
+                            topPadding: 8
+                            wrapMode: Text.Wrap
+                            text: root.call && root.call.live ? T.tr("You") + ": " + root.call.live + " …" : ""
+                            color: "#d8cbb8"
+                            font.italic: true
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.05
+                        }
                         delegate: PlasmaComponents3.Label {
                             required property int index
                             readonly property var line: root.talkLines[index] || ["", "", 0]
