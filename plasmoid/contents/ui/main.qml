@@ -130,16 +130,34 @@ PlasmoidItem {
     // the others, on the voice conversation), so a click only presses Talk to Claude. Not while
     // Claude's window is in use. Without a click within 4 s it goes back (open.py --cool).
     property bool warmed: false
+    // Only a pointer that stays on the tile a moment: passing over it on the way to the bar is no hover.
     function hoverMic(inside) {
         if (inside) {
             coolDown.stop();
-            if (warmed || inCall || voiceStarting || claudeInFront() || claudeRow() < 0) return;
-            rememberWindows();
-            warmed = true;
-            warmer.connectSource(py + " --warm " + quote(voiceFolder) + "; true # " + Date.now());
-        } else if (warmed && !inCall && !voiceStarting) {
-            coolDown.restart();
+            warmDelay.restart();
+        } else {
+            warmDelay.stop();
+            if (warmed && !inCall && !voiceStarting) coolDown.restart();
         }
+    }
+    Timer {
+        id: warmDelay
+        interval: 150
+        onTriggered: {
+            if (root.warmed || root.inCall || root.voiceStarting || root.claudeInFront() || root.claudeRow() < 0) return;
+            root.rememberWindows();
+            root.warmed = true;
+            warmer.connectSource(root.py + " --warm " + root.quote(root.voiceFolder) + "; true # " + Date.now());
+        }
+    }
+    // Anything else that brings Claude up (a session opened from the bar) ends a warm-up first.
+    function dropWarm() {
+        warmDelay.stop();
+        if (!warmed) return;
+        warmed = false;
+        coolDown.stop();
+        claudeWasMinimized = false;
+        windower.connectSource(py + " --hide-claude; true # " + Date.now());
     }
     Timer {
         id: coolDown
@@ -484,6 +502,7 @@ PlasmoidItem {
     Timer { interval: 5000; running: root.fromPanel !== ""; onTriggered: root.fromPanel = "" }
     readonly property string openScript: Qt.resolvedUrl("../code/open.py").toString().replace("file://", "")
     function openChat(id, panel) {
+        dropWarm();
         if (!/^[0-9a-f-]{36}$/.test(id || "")) return false;
         var unless = panel && claudeInFront() ? " --unless-shown" : "";
         var command = "if command -v python3 >/dev/null; then python3 -I '" + openScript + "' " + id + unless + "; else "
@@ -506,6 +525,7 @@ PlasmoidItem {
     // (the pinned one if it waits, else the latest waiting one); otherwise it toggles the list.
     // When Claude is in front and already shows that chat, the list opens instead.
     function activate() {
+        dropWarm();
         if (expanded || fromPanel !== "") { expanded = false; return; }
         var waiting = lead && lead.state === "waiting" ? lead : sessions.find(s => s.state === "waiting");
         if (!waiting || !openChat(waiting.id, true)) expanded = true;

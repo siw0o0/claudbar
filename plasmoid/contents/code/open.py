@@ -837,6 +837,7 @@ def show_claude():
 
 
 def hide_claude(minimize):
+    kwin_unload("claudbar-guard")
     kwin_unload("claudbar-release")
     kwin(HIDE_CLAUDE.replace("MINIMIZE", "true" if minimize else "false"))
 
@@ -923,6 +924,11 @@ def warm(folder):
         json.dump({"back": back, "local": current[1] if current else ""}, f)
     if current and back != current[1]:
         open_url("claude://code/continue?session=%s&source=claudbar" % current[1])
+        # The app takes the focus for its window a moment after the link: the guard stays that long.
+        time.sleep(0.8)
+    # Then you bringing Claude up yourself (in Claudbar or the task manager) works as usual.
+    kwin_unload("claudbar-guard")
+    kwin(RELEASE_CLAUDE, "claudbar-release", keep=True)
 
 
 def cool(minimize):
