@@ -612,7 +612,24 @@ def prompt_place(end_button):
             b = ext(n)
             if b.x > e.x + 60 and b.y < e.y + e.height and b.y + b.height > e.y:
                 right = min(right, b.x)
-    return {"window": (d.width, d.height), "prompt": (e.x - d.x, e.y - d.y - 3, max(10, right - e.x - 4), e.height + 6)}
+    return {"window": (d.width, d.height), "prompt": (e.x - d.x, e.y - d.y - 3, max(10, right - e.x - 4), e.height + 6),
+            "entry": entry}
+
+
+def placeholder(entry):
+    """The call's phase as the prompt box states it (its placeholder, read straight off the box):
+    Listening..., Thinking…, Claude is speaking... Your words are drawn over the box, hidden from
+    this bus, so only they are read off the window's image, and only while you are being heard."""
+    try:
+        text = (entry.get_attributes() or {}).get("placeholder", "")
+    except Exception:
+        return ""
+    low = text.lower()
+    for key, phase in (("listening", "listening"), ("thinking", "thinking"), ("processing", "processing"),
+                       ("speaking", "speaking"), ("connecting", "connecting"), ("muted", "muted")):
+        if key in low:
+            return phase
+    return ""
 
 
 def millis(stamp):
@@ -651,8 +668,9 @@ def follow(folder="", limit=3 * 3600):
     first = (voice.get("prompt") or "")[:40]
     words = Words(first, voice.get("session") or "")
     caption = None
-    place = {"spot": None}
+    place = {"spot": None, "phase": ""}
     phase = ""
+    phase_at = -10.0
 
     def note(**what):
         log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
@@ -689,12 +707,13 @@ def follow(folder="", limit=3 * 3600):
                     except Exception:
                         place["spot"] = None
                     # Your words as you say them: read off the window's image while the call's
-                    # page shows (the page hides them from this bus).
+                    # page shows and you are heard (the page hides them from this bus).
                     if caption is None and place["spot"]:
                         try:
                             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                             import caption as caption_module
-                            caption = caption_module.Caption(lambda: place["spot"])
+                            caption = caption_module.Caption(
+                                lambda: place["spot"] if place["spot"] and place.get("phase") == "listening" else None)
                             note(caption="started")
                         except Exception as error:
                             note(caption=repr(error))
@@ -739,10 +758,15 @@ def follow(folder="", limit=3 * 3600):
             session = os.path.basename(path)[:-len(".jsonl")] if path else ""
             # The whole conversation of this call for the bubble (it scrolls), and when Claude began
             # its last reply: the widget reveals it at the pace of speech (it is written at once).
+            # The phase straight from the prompt box, a few times a second (cheap).
+            if place["spot"] and now - phase_at >= 0.1:
+                phase_at = now
+                place["phase"] = placeholder(place["spot"]["entry"])
+            phase = place.get("phase", "") if place["spot"] else ""
             live = ""
-            if caption is not None:
-                phase, heard = caption.live
-                if phase == "words" and place["spot"] and time.time() - caption.read_at < 4:
+            if caption is not None and phase == "listening":
+                heard_phase, heard = caption.live
+                if heard_phase == "words" and time.time() - caption.read_at < 4:
                     live = heard
             current = {"active": True, "state": state, "you": latest(you, 200), "claude": claude[:4000],
                        "claude_at": millis(claude_at), "session": session, "live": latest(live, 200), "phase": phase,
