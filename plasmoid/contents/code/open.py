@@ -449,6 +449,7 @@ class Talk:
         self.you = self.claude = self.you_at = self.claude_at = ""
         self.said = {"User": ("", ""), "Claude": ("", "")}
         self.talk = []
+        self.on_you = None  # called with (text, saidAt) for each new thing you say
 
     def feed(self, line):
         try:
@@ -464,6 +465,8 @@ class Talk:
                     text = o["content"][m.end():].strip()
                     self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
                     del self.talk[:-400]
+                    if m.group(1) == "User" and self.on_you:
+                        self.on_you(text, at)
                     if at >= self.said[m.group(1)][1]:
                         self.said[m.group(1)] = (text, at)
             return
@@ -523,9 +526,10 @@ class Words:
     """The call's talk, read from its transcript as it grows: the whole file once, then only what
     was added (a long session's file holds far more than the call; nothing of the call is lost)."""
 
-    def __init__(self, skip="", session=""):
+    def __init__(self, skip="", session="", on_you=None):
         self.skip = skip
         self.session = session
+        self.on_you = on_you
         self.path = None
         self.offset = 0
         self.rest = b""
@@ -545,6 +549,7 @@ class Words:
         if path != self.path or size < self.offset or self.talk is None:
             began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
             self.path, self.offset, self.rest, self.talk = path, 0, b"", Talk(began, self.skip)
+            self.talk.on_you = self.on_you
         if size > self.offset:
             try:
                 with open(path, "rb") as f:
@@ -564,6 +569,32 @@ class Words:
     @property
     def key(self):
         return (self.path,) if self.path else None
+
+
+def quick_command(text, said_at):
+    """A short command you just said (pause, louder, open Tidal...), done at once: see fastpath.py.
+    Only what was said in the last few seconds: a follower that reads the call again from its start
+    does not do old commands a second time."""
+    try:
+        import calendar
+        said = calendar.timegm(time.strptime(said_at[:19], "%Y-%m-%dT%H:%M:%S"))  # saidAt is in UTC
+    except (ValueError, TypeError):
+        return
+    if time.time() - said > 8:
+        return
+    import fastpath
+    action = fastpath.match(text)
+    if not action:
+        return
+    started = time.monotonic()
+    try:
+        fastpath.run(action, kwin=lambda script: kwin(script, "claudbar-quick"))
+        outcome = "done"
+    except Exception as error:
+        outcome = repr(error)
+    with open(os.path.expanduser("~/.cache/claudbar/voice-quick.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": time.strftime("%H:%M:%S"), "said": text, "action": list(action), "outcome": outcome,
+                            "ms": round((time.monotonic() - started) * 1000)}, ensure_ascii=False) + "\n")
 
 
 def write_call(state):
@@ -697,7 +728,7 @@ def follow(folder="", limit=3 * 3600):
     except (OSError, ValueError):
         voice = {}
     first = (voice.get("prompt") or "")[:40]
-    words = Words(first, voice.get("session") or "")
+    words = Words(first, voice.get("session") or "", on_you=quick_command)
     # The call began when its start was asked for (a follower started again mid-call keeps it all).
     if 0 < time.time() - float(voice.get("started") or 0) < 6 * 3600:
         started_at = float(voice["started"])
