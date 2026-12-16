@@ -463,8 +463,13 @@ class Talk:
                 at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
                 if at >= self.since:
                     text = o["content"][m.end():].strip()
-                    self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
-                    del self.talk[:-400]
+                    # In a silent call Claude's spoken lines are not shown (the voice is muted and only
+                    # fills time: "on it", "done"): its model's written answers are, below.
+                    if m.group(1) == "User":
+                        self.starter = False  # what follows answers you
+                    if m.group(1) == "User" or not SILENT:
+                        self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
+                        del self.talk[:-400]
                     if m.group(1) == "User" and self.on_you:
                         self.on_you(text, at)
                     if at >= self.said[m.group(1)][1]:
@@ -476,12 +481,19 @@ class Talk:
             content = (o.get("message") or {}).get("content")
             if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
                 self.you_at = o.get("timestamp") or self.you_at
+                typed = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+                # The widget's message that made the session: its reply ("ready") is no answer.
+                self.starter = bool(self.skip) and self.skip in typed
         elif kind == "assistant":
             content = (o.get("message") or {}).get("content")
             parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(content, list) else []
             if any(t.strip() for t in parts):
                 self.claude = plain(" ".join(parts))
                 self.claude_at = o.get("timestamp") or self.claude_at
+                if SILENT and self.claude_at >= self.since and not getattr(self, "starter", False):
+                    self.talk.append(("claude", self.claude, self.claude_at))
+                    del self.talk[:-400]
+                    self.said["Claude"] = (self.claude, self.claude_at)
 
     def result(self):
         you, claude, you_at, claude_at = self.you, self.claude, self.you_at, self.claude_at
@@ -631,6 +643,7 @@ def claude_audio():
         return False, False
     pids = None
     recording = playing = False
+    outputs = []
     for o in nodes_:
         info = o.get("info") or {}
         props = info.get("props") or {}
@@ -646,9 +659,22 @@ def claude_audio():
             continue
         if kind == "Stream/Input/Audio" and info.get("state") != "suspended":
             recording = True
-        if kind == "Stream/Output/Audio" and info.get("state") == "running":
-            playing = True
-    return recording, playing
+        if kind == "Stream/Output/Audio":
+            outputs.append(o.get("id"))
+            if info.get("state") == "running":
+                playing = True
+    return recording, playing, outputs
+
+
+# Silent calls, as Skydive works: Claude's voice is muted for the call (its sound streams in
+# PipeWire; your microphone stays on) and its answers show as text in the bubble. CLAUDBAR_VOICE_SILENT=0
+# keeps the voice.
+SILENT = os.environ.get("CLAUDBAR_VOICE_SILENT", "1") != "0"
+
+
+def mute_streams(ids, on):
+    for node in ids:
+        subprocess.run(["wpctl", "set-mute", str(node), "1" if on else "0"], capture_output=True, timeout=2)
 
 
 def prompt_place(end_button):
@@ -716,6 +742,7 @@ def follow(folder="", limit=3 * 3600):
     checked_at = -10.0
     heard_at = -10.0
     recording = muted = False
+    silenced = set()
     recorded_at = None
     end_button = None
     seen_end = False
@@ -749,7 +776,13 @@ def follow(folder="", limit=3 * 3600):
             if now - heard_at >= 0.2:
                 heard_at = now
                 was = recording
-                recording = claude_audio()[0]
+                recording, _playing, outputs = claude_audio()
+                if SILENT and state:
+                    fresh = [n for n in outputs if n not in silenced]
+                    if fresh:
+                        mute_streams(fresh, True)
+                        silenced.update(fresh)
+                        note(silenced=fresh)
                 if recording:
                     recorded_at = now
                 if was and not recording:
@@ -833,7 +866,7 @@ def follow(folder="", limit=3 * 3600):
                 heard_phase, heard = caption.live
                 if heard_phase == "words" and time.time() - caption.read_at < 4:
                     live = heard
-            current = {"active": True, "state": state, "you": latest(you, 200), "claude": claude[:4000],
+            current = {"active": True, "silent": SILENT, "state": state, "you": latest(you, 200), "claude": claude[:4000],
                        "claude_at": millis(claude_at), "session": session, "live": latest(live, 200), "phase": phase,
                        "talk": [[who, text[:4000], millis(at)] for who, text, at in talk]}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
@@ -846,6 +879,8 @@ def follow(folder="", limit=3 * 3600):
             note(error=repr(error))
         time.sleep(0.01)
     note(end=True)
+    if silenced:
+        mute_streams(sorted(silenced), False)  # Claude's sound back once the call is over
     if caption is not None:
         caption.stop()
         if caption.error:

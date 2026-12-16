@@ -265,6 +265,8 @@ PlasmoidItem {
     // The newest reply shows word by word as it is said (it is written whole at the start).
     function revealed(text, at) {
         if (!text || !(at > 0)) return text || "";
+        // A silent call (Claude's voice muted, as Skydive works): its answer shows whole at once.
+        if (call && call.silent) return text;
         // A little ahead of the voice: the words are there as you hear them, not after.
         var pos = (tick - at) / 1000 * speechRate + 20;
         if (pos >= text.length) return text;
