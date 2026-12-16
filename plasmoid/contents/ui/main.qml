@@ -260,8 +260,8 @@ PlasmoidItem {
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     // Without Claude the widget takes no space; the spacers around it take over.
-    // The voice button stays on the panel without Claude: a click starts the app.
-    Plasmoid.status: running || voice ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
+    // Without Claude the widget takes no space, the voice tile included.
+    Plasmoid.status: running ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
     toolTipMainText: "Claude"
     toolTipSubText: lead ? nameOf(lead) + ": " + stateText(lead) : T.tr("No active session")
 
@@ -634,7 +634,7 @@ PlasmoidItem {
     compactRepresentation: Item {
         id: panelPart
         // A fixed width: the panel does not shift when names, states or times change.
-        Layout.minimumWidth: (root.voice ? mic.width + (root.running ? 6 : 0) : 0) + compact.width
+        Layout.minimumWidth: (mic.visible ? mic.width + 6 : 0) + compact.width
         Layout.preferredWidth: Layout.minimumWidth
         Layout.maximumWidth: Layout.minimumWidth
         Layout.fillWidth: false
@@ -643,7 +643,7 @@ PlasmoidItem {
         // one whose second half goes back to it.
         Rectangle {
             id: mic
-            visible: root.voice
+            visible: root.voice && root.running
             readonly property real side: Math.max(0, panelPart.height - 12)
             readonly property color ink: root.tiles ? root.pills.voice.ink : root.claude ? "#f0eee6" : Kirigami.Theme.textColor
             y: 6; height: side
@@ -751,7 +751,7 @@ PlasmoidItem {
     MouseArea {
         id: compact
         readonly property int pad: Kirigami.Units.largeSpacing
-        x: root.voice ? mic.width + 6 : 0
+        x: mic.visible ? mic.width + 6 : 0
         height: parent.height
         width: root.running ? root.barWidth : 0
         hoverEnabled: true
