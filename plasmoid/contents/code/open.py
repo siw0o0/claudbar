@@ -27,6 +27,7 @@ the CLI session id. The link goes straight to the running app over Chromium's si
 the way a second app instance hands over its command line, which skips starting that instance
 (over a second). Without the socket it falls back to xdg-open.
 """
+import datetime
 import glob
 import json
 import os
@@ -402,7 +403,7 @@ def last_words(path, since="", skip=""):
             # Read from the middle of the file, the first line is cut: it is left out.
             tail = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
     except OSError:
-        return "", ""
+        return "", "", ""
     for line in tail:
         try:
             o = json.loads(line)
@@ -440,8 +441,8 @@ def last_words(path, since="", skip=""):
             claude = ""
     # A reply older than the last thing you said belongs to the question before: Claude is on it.
     if you_at and claude_at and claude_at < you_at:
-        claude = ""
-    return plain(you), plain(claude)
+        claude = claude_at = ""
+    return plain(you), plain(claude), claude_at
 
 
 def latest(text, size=320):
@@ -457,7 +458,7 @@ class Words:
 
     def __init__(self, skip=""):
         self.key = None
-        self.value = ("", "")
+        self.value = ("", "", "")
         self.skip = skip
 
     def read(self, folder, since):
@@ -467,7 +468,7 @@ class Words:
         except OSError:
             stat = None
         if stat is None or stat.st_mtime < since - 5:
-            return "", ""
+            return "", "", ""
         key = (path, stat.st_mtime_ns, stat.st_size)
         if key != self.key:
             began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
@@ -584,10 +585,19 @@ def follow(folder="", limit=3 * 3600):
                 continue
             # The words from the session's transcript, where the app writes each utterance of the
             # call as it is said (the session exists before the call starts).
-            you, claude = words.read(folder, started_at)
+            you, claude, claude_at = words.read(folder, started_at)
             path = words.key[0] if words.key else None
             session = os.path.basename(path)[:-len(".jsonl")] if path else ""
-            current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude), "session": session}
+            # The whole reply and when Claude began to say it: the widget shows the part being
+            # said now, at the pace of speech (the app writes a long reply at once).
+            began = 0
+            if claude_at:
+                try:
+                    began = int(datetime.datetime.fromisoformat(claude_at.replace("Z", "+00:00")).timestamp() * 1000)
+                except ValueError:
+                    began = 0
+            current = {"active": True, "state": state, "you": latest(you, 200), "claude": claude[:4000],
+                       "claude_at": began, "session": session}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
                 write_call(dict(current))

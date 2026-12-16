@@ -158,6 +158,24 @@ PlasmoidItem {
     function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end " + quote(voiceFolder) + "; true"); }
     // The call as the follower last wrote it: active, state, newest line of text.
     property var call: null
+    // A long reply is written at once but said over a while: the bubble shows the sentence being
+    // said now, at about the pace of speech from the moment Claude began it.
+    readonly property real speechRate: 14
+    property real tick: Date.now()
+    Timer { interval: 400; repeat: true; running: root.inCall; onTriggered: root.tick = Date.now() }
+    function spokenPart(text, at) {
+        var size = 260;
+        if (!text || text.length <= size) return text || "";
+        var cut = t => t.length > size ? t.slice(0, t.lastIndexOf(" ", size)) + " …" : t;
+        var pos = at > 0 ? Math.max(0, (tick - at) / 1000 * speechRate) : text.length;
+        if (pos >= text.length) {
+            var tail = text.slice(-size);
+            return "… " + tail.slice(tail.indexOf(" ") + 1);
+        }
+        var start = 0, re = /[.!?…:;]\s+/g, m;
+        while ((m = re.exec(text)) && m.index + m[0].length <= pos) start = m.index + m[0].length;
+        return (start > 0 ? "… " : "") + cut(text.slice(start));
+    }
     // A new conversation's title comes from its starting message (the same for all of them): the
     // first thing you say names it on the bar and in the clock's list, unless it has a name.
     onCallChanged: {
@@ -764,7 +782,7 @@ PlasmoidItem {
                         PlasmaComponents3.Label {
                             id: bubbleClaude
                             width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 34 - 40)
-                            text: root.call && root.call.claude ? "Claude: " + root.call.claude : ""
+                            text: root.call && root.call.claude ? "Claude: " + root.spokenPart(root.call.claude, root.call.claude_at || 0) : ""
                             visible: text !== ""
                             wrapMode: Text.Wrap
                             maximumLineCount: 6
