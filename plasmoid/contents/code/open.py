@@ -999,9 +999,36 @@ def session_file(local):
 CURRENT_FILE = os.path.expanduser("~/.cache/claudbar/voice-current.json")
 
 
+# Past this much context a voice conversation starts anew: the model reads the whole context at every
+# step, so a long one makes every answer slower (285k tokens took seconds even for "ok").
+CONTEXT_LIMIT = int(os.environ.get("CLAUDBAR_VOICE_CONTEXT", "60000"))
+
+
+def context_size(folder, cli):
+    """Tokens the session's last request carried (its transcript's last usage), or 0."""
+    where = os.path.join(os.path.expanduser("~/.claude/projects"), re.sub(r"[^A-Za-z0-9]", "-", folder))
+    path = os.path.join(where, cli + ".jsonl")
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 400_000))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0
+    for line in reversed(tail):
+        if '"usage"' not in line:
+            continue
+        try:
+            usage = json.loads(line)["message"]["usage"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    return 0
+
+
 def current_session(folder):
     """The one voice conversation every call goes back to: the session the last call was in,
-    while the app still has it (not archived or deleted). (cli id, app id, title) or None."""
+    while the app still has it (not archived or deleted) and its context is still short (a long one
+    starts anew, see CONTEXT_LIMIT). (cli id, app id, title) or None."""
     try:
         with open(CURRENT_FILE, encoding="utf-8") as f:
             current = json.load(f)
@@ -1010,6 +1037,8 @@ def current_session(folder):
     cli, local = current.get("cli", ""), current.get("local", "")
     record = session_file(local) if current.get("folder") == folder and local else None
     if not record or record.get("isArchived") or record.get("cliSessionId") != cli:
+        return None
+    if context_size(folder, cli) > CONTEXT_LIMIT:
         return None
     return cli, local, (record.get("title") or "").strip()
 
