@@ -110,21 +110,12 @@ PlasmoidItem {
     }
     // open.py puts Claude's window below the others (and back from minimized) for the call;
     // afterwards it comes back among them, minimized again if it was.
-    // After a call Claude's window waits below the others, ready for the next one (not minimized:
-    // a minimized window takes ~1 s to wake).
+    // After a call Claude's window waits below the others, ready for the next one; a window you
+    // had minimized is minimized again (a call from it then takes ~1 s longer to wake it).
+    // Claude's window is never brought back from minimized outside a warm-up or a call.
     function hideClaudeAgain() {
-        windower.connectSource(py + " --ready; true # " + Date.now());
+        windower.connectSource(py + (claudeWasMinimized ? " --hide-claude --minimize" : " --ready") + "; true # " + Date.now());
         claudeWasMinimized = false;
-    }
-    // A minimized Claude goes below the other windows instead, ready for a call in ~0.3 s.
-    Timer {
-        interval: 2000; repeat: true
-        running: root.voice && root.running && !root.inCall && !root.voiceStarting && !root.warmed
-        onTriggered: {
-            var row = root.claudeRow();
-            if (row >= 0 && tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized))
-                windower.connectSource(root.py + " --ready; true # " + Date.now());
-        }
     }
     P5Support.DataSource { id: windower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
     // The call's window is never minimized: the app ends a call whose page goes out of view. It
@@ -200,7 +191,8 @@ PlasmoidItem {
         onTriggered: {
             if (!root.warmed || root.inCall || root.voiceStarting) return;
             root.warmed = false;
-            warmer.connectSource(root.py + " --cool; true # " + Date.now());
+            // A window you had minimized goes back to minimized (unless you brought it up).
+            warmer.connectSource(root.py + " --cool" + (root.claudeWasMinimized ? " --minimize" : "") + "; true # " + Date.now());
             root.claudeWasMinimized = false;
         }
     }

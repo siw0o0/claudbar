@@ -742,7 +742,7 @@ def follow(folder="", limit=3 * 3600):
                         place["spot"] = None
                     # Your words as you say them: read off the window's image while the call's
                     # page shows and you are heard (the page hides them from this bus).
-                    if caption is None and place["spot"]:
+                    if caption is None and place["spot"] and not os.environ.get("CLAUDBAR_NO_CAPTION"):
                         try:
                             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                             import caption as caption_module

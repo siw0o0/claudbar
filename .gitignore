@@ -6,3 +6,4 @@ mod/.claude-plugin/types/
 *.log
 __pycache__/
 *.pyc
+plasmoid/contents/code/capture/claudbar-capture
