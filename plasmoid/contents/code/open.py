@@ -4,6 +4,7 @@
 Usage: open.py <CLI session id> [--unless-shown]
        open.py --new <folder>
        open.py --voice <folder> [--prompt <first message>]
+       open.py --prepare <folder> --prompt <first message>
        open.py --voice-resume <CLI session id>
        open.py --follow <folder>
        open.py --end [<folder>]
@@ -247,18 +248,7 @@ def session_made(folder, marker, since):
         return False
 
 
-def asked(doc, marker):
-    """True once the page shows the first message as sent ("You said: ..."): the session exists."""
-    for n in nodes(doc):
-        try:
-            if n.get_role_name() == "heading" and (n.get_name() or "").startswith("You said:") and marker in (n.get_name() or ""):
-                return True
-        except Exception:
-            continue
-    return False
-
-
-def call(folder, before, wait=25.0, dry=False, prompt=""):
+def call(folder, before, wait=25.0, dry=False, prompt="", talk=True):
     """After the link: confirm the folder if asked, then start the call in the new session: one
     whose Talk button was not there before, or whose page changed its title (the window went on to
     the new session). A button of the session shown before the click is never pressed.
@@ -326,6 +316,8 @@ def call(folder, before, wait=25.0, dry=False, prompt=""):
                 if not made and session_made(folder, marker, wall):
                     made = True
                     note(session=True)
+                    if not talk:
+                        return True
                 if made:
                     for n, doc in found.values():
                         if not any(doc == d for k, (m_, d) in before.items()):
@@ -452,43 +444,6 @@ def last_words(path, since="", skip=""):
     return plain(you), plain(claude)
 
 
-def page_words(doc):
-    """What the Claude Code page shows of the conversation: your last message ("You said") and
-    Claude's last reply ("Claude responded"), each a list item on the page (an article), read as
-    soon as it is there. A question newer than the last reply means Claude is still on it."""
-    you = claude = ""
-    you_index = claude_index = -1
-    index = 0
-    for n in nodes(doc):
-        try:
-            if n.get_role_name() != "article":
-                continue
-        except Exception:
-            continue
-        index += 1
-        heading = ""
-        parts = []
-        for part in nodes(n):
-            try:
-                role = part.get_role_name()
-            except Exception:
-                continue
-            if role == "heading" and not heading:
-                heading = part.get_name() or ""
-            elif role in ("paragraph", "list item", "heading"):
-                t = text_of(part).replace("\ufffc", " ").strip()
-                if t and (not parts or t not in parts[-1]):
-                    parts.append(t)
-        body = re.sub(r"\s+", " ", " ".join(parts)).strip()
-        if heading.startswith("You said:"):
-            you, you_index = body or heading[len("You said:"):].strip(), index
-        elif heading.startswith("Claude responded:"):
-            claude, claude_index = body or heading[len("Claude responded:"):].strip(), index
-    if you_index > claude_index:
-        claude = ""
-    return you, claude
-
-
 def latest(text, size=320):
     """The newest part of a long text, cut at a word: the bubble follows what is being written."""
     if len(text) <= size:
@@ -589,9 +544,10 @@ def follow(folder="", limit=3 * 3600):
     log = open(DEBUG_FILE, "w", encoding="utf-8")
     try:
         with open(VOICE_FILE, encoding="utf-8") as f:
-            first = (json.load(f).get("prompt") or "")[:40]
+            first_full = json.load(f).get("prompt") or ""
     except (OSError, ValueError):
-        first = ""
+        first_full = ""
+    first = first_full[:40]
     words = Words(first)
 
     def note(**what):
@@ -627,14 +583,11 @@ def follow(folder="", limit=3 * 3600):
                 time.sleep(0.25)
                 continue
             # The words from the session's transcript, where the app writes each utterance of the
-            # call as it is said; the page's last messages when the transcript has none yet.
+            # call as it is said (the session exists before the call starts).
             you, claude = words.read(folder, started_at)
-            if not you and not claude and end_button is not None and doc is not None:
-                you, claude = page_words(doc)
-                # The page shows the message that made the session too: no talk either.
-                if first and first in you:
-                    you = claude = ""
-            current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude)}
+            path = words.key[0] if words.key else None
+            session = os.path.basename(path)[:-len(".jsonl")] if path else ""
+            current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude), "session": session}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
                 write_call(dict(current))
@@ -645,6 +598,7 @@ def follow(folder="", limit=3 * 3600):
         time.sleep(0.25)
     note(end=True)
     write_call({"active": False, "state": "", "you": "", "claude": ""})
+
 
 
 END_LOG = os.path.expanduser("~/.cache/claudbar/voice-end.jsonl")
@@ -671,13 +625,22 @@ def end_call(folder=""):
     if b is not None:
         pressed = press(b)
         note(pressed=pressed)
+        # The app takes the button away only once the call is torn down, 2-3 s later.
+        if pressed:
+            return True
         for _ in range(10):
             if gone():
                 note(gone=True)
                 return True
             time.sleep(0.1)
-    path = transcript(folder)
-    session = local_id(os.path.basename(path)[:-len(".jsonl")]) if path else None
+    # The call's own session, as the follower wrote it down (the newest transcript in the folder
+    # may be the next call's, made ahead).
+    try:
+        with open(CALL_FILE, encoding="utf-8") as f:
+            cli = json.load(f).get("session") or ""
+    except (OSError, ValueError):
+        cli = ""
+    session = local_id(cli) if cli else None
     note(fallback=session)
     if session:
         open_url("claude://code/continue?session=%s&source=claudbar" % session)
@@ -698,6 +661,151 @@ def end_call(folder=""):
 Atspi_ = None
 
 
+SHOW_CLAUDE = """const before = workspace.activeWindow;
+let shown = false;
+for (const w of workspace.windowList())
+    if (w.normalWindow && (w.desktopFileName === "com.anthropic.Claude" || w.resourceClass === "com.anthropic.Claude") && w.minimized) {
+        w.minimized = false;
+        shown = true;
+    }
+if (shown && before && before.resourceClass !== "com.anthropic.Claude") workspace.activeWindow = before;
+"""
+
+
+def show_claude():
+    """A minimized Claude window renders no page: a call could neither start nor last in it. KWin
+    brings it back, behind the window in front (which keeps the focus)."""
+    path = os.path.expanduser("~/.cache/claudbar/show-claude.js")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(SHOW_CLAUDE)
+    bus = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
+    try:
+        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-show"], capture_output=True, timeout=3)
+        out = subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-show"],
+                             capture_output=True, timeout=3, text=True).stdout
+        number = re.search(r"-?\d+", out or "")
+        if number and int(number.group()) >= 0:
+            subprocess.run(bus + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
+        subprocess.run(bus + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-show"], capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+READY_FILE = os.path.expanduser("~/.cache/claudbar/voice-ready.json")
+# For the widget: which session waits as the next call's, so its list leaves it out.
+READY_MARK = os.path.expanduser("~/.cache/claudbar/sessions/voice-ready.json")
+
+
+def remember(folder, prompt):
+    """For the Claudbar mod (sessions in this folder file themselves under this sidebar section)
+    and the follower (the starting message is no talk)."""
+    os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
+    with open(VOICE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt}, f, ensure_ascii=False)
+
+
+def fresh(prompt):
+    """The starting message with the time of now (the widget writes it as dd.MM HH:mm)."""
+    return re.sub(r"\d\d\.\d\d \d\d:\d\d", time.strftime("%d.%m %H:%M"), prompt, count=1)
+
+
+def session_file(local):
+    for name, text in sessions():
+        if name == local:
+            try:
+                return json.loads(text)
+            except ValueError:
+                return None
+    return None
+
+
+def ready_session(folder):
+    """The session made ahead for the next call, while it is still unused: (cli id, app id, its
+    starting message); None without one."""
+    try:
+        with open(READY_FILE, encoding="utf-8") as f:
+            ready = json.load(f)
+    except (OSError, ValueError):
+        return None
+    cli, local = ready.get("cli", ""), ready.get("local", "")
+    record = session_file(local) if ready.get("folder") == folder and local else None
+    if not record or record.get("isArchived") or record.get("cliSessionId") != cli:
+        return None
+    path = os.path.join(os.path.dirname(transcript(folder) or ""), cli + ".jsonl")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            if "voice_call_talk" in f.read():
+                return None  # a call has used it
+    except OSError:
+        return None
+    return cli, local, ready.get("prompt", "")
+
+
+def forget_ready():
+    for path in (READY_FILE, READY_MARK):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def prepare(folder, prompt):
+    """Makes the next call's session ahead (the starting message sent and answered), then shows
+    again the session the window showed before. The window shows the new one for the ~2 s it
+    takes."""
+    if not prompt or ready_session(folder):
+        return bool(ready_session(folder))
+    show_claude()
+    back = shown()
+    app = claude_app(Atspi_)
+    if app is None:
+        return False
+    before = talk_buttons(app)
+    prompt = fresh(prompt)
+    open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
+    made = call(folder, before, wait=30.0, prompt=prompt, talk=False)
+    path = transcript(folder) if made else None
+    cli = os.path.basename(path)[:-len(".jsonl")] if path else ""
+    local = local_id(cli) if cli else None
+    if local:
+        with open(READY_FILE, "w", encoding="utf-8") as f:
+            json.dump({"folder": folder, "cli": cli, "local": local, "prompt": prompt, "at": int(time.time())}, f, ensure_ascii=False)
+        with open(READY_MARK, "w", encoding="utf-8") as f:
+            json.dump({"voice_ready": True, "id": cli}, f)
+    if back and back != local:
+        open_url("claude://code/continue?session=%s&source=claudbar" % back)
+    return bool(local)
+
+
+def start_voice(folder, prompt):
+    """The call: in the session made ahead when there is one (it opens and Talk to Claude is
+    pressed), else in a new one made now (the starting message first)."""
+    show_claude()
+    app = claude_app(Atspi_)
+    before = talk_buttons(app) if app else {}
+    ready = ready_session(folder)
+    if ready:
+        cli, local, first = ready
+        remember(folder, first)
+        if shown() == local:
+            # The window shows it already: its own button.
+            before = {}
+        open_url("claude://code/continue?session=%s&source=claudbar" % local)
+        if call("", before, wait=8.0):
+            forget_ready()
+            return True
+        app = claude_app(Atspi_)
+        before = talk_buttons(app) if app else {}
+    if not prompt:
+        remember(folder, "")
+        open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
+        return call(folder, before)
+    prompt = fresh(prompt)
+    remember(folder, prompt)
+    open_url("claude://code/new?folder=%s&q=%s&source=claudbar" % (urllib.parse.quote(folder, safe=""), urllib.parse.quote(prompt, safe="")))
+    return call(folder, before, wait=30.0, prompt=prompt)
+
+
 def main():
     global Atspi_
     if sys.argv[1:2] == ["--follow"]:
@@ -711,37 +819,30 @@ def main():
         rest = sys.argv[2:]
         print("ended" if Atspi_ and end_call(os.path.abspath(os.path.expanduser(rest[0])) if rest else "") else "")
         return
-    if sys.argv[1:2] in (["--new"], ["--voice"]):
+    if sys.argv[1:2] in (["--new"], ["--voice"], ["--prepare"]):
         folder = os.path.abspath(os.path.expanduser(sys.argv[2])) if len(sys.argv) > 2 else ""
         if not folder:
             return
         os.makedirs(folder, exist_ok=True)
-        voice = sys.argv[1] == "--voice"
-        if voice:
-            # For the Claudbar mod: sessions in this folder file themselves under this sidebar section.
-            os.makedirs(os.path.dirname(VOICE_FILE), exist_ok=True)
-            with open(VOICE_FILE, "w", encoding="utf-8") as f:
-                json.dump({"folder": folder, "section": os.path.basename(folder)}, f, ensure_ascii=False)
-        Atspi_ = atspi() if voice else None
-        app = claude_app(Atspi_) if Atspi_ else None
-        before = talk_buttons(app) if app else {}
+        prompt = sys.argv[sys.argv.index("--prompt") + 1] if "--prompt" in sys.argv[3:-1] else ""
+        if sys.argv[1] == "--new":
+            open_url("claude://code/new?folder=%s&source=claudbar" % urllib.parse.quote(folder, safe=""))
+            return
+        Atspi_ = atspi()
+        if Atspi_ is None:
+            print("no-call")
+            return
+        if sys.argv[1] == "--prepare":
+            print("ready" if prepare(folder, prompt) else "")
+            return
         if "--dry" in sys.argv[3:]:
-            print("before:", {k: doc for k, (n, doc) in before.items()})
+            app = claude_app(Atspi_)
+            before = talk_buttons(app) if app else {}
+            print("before:", {k: doc for k, (n, doc) in before.items()}, "ready:", ready_session(folder))
             call(folder, {}, wait=2, dry=True)
             return
-        # A call gets a window of its own: the widget minimizes it, and the call's page stays put
-        # whatever the main window shows.
-        # With --prompt the link puts a first message in the prompt box; it is sent before the call.
-        prompt = sys.argv[sys.argv.index("--prompt") + 1] if voice and "--prompt" in sys.argv[3:-1] else ""
-        open_url("claude://code/new?%sfolder=%s%s&source=claudbar" % (
-            "window=new&" if voice else "", urllib.parse.quote(folder, safe=""),
-            "&q=" + urllib.parse.quote(prompt, safe="") if prompt else ""))
-        if voice:
-            if prompt:
-                with open(VOICE_FILE, "w", encoding="utf-8") as f:
-                    json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt}, f, ensure_ascii=False)
-            sys.stdout.flush()
-            print("called" if Atspi_ and call(folder, before, wait=30.0 if prompt else 25.0, prompt=prompt) else "no-call")
+        sys.stdout.flush()
+        print("called" if start_voice(folder, prompt) else "no-call")
         return
     if sys.argv[1:2] == ["--voice-resume"]:
         # Back to a voice conversation: its chat opens and a new call starts in it.

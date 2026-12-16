@@ -36,7 +36,7 @@ PlasmoidItem {
     function isQuestion(s) { return s.state === "waiting" && !s.tool; }
     function isRead(s) { return isQuestion(s) && (readAt[s.id] || 0) >= s.since; }
     readonly property var marked: files.map(s => isRead(s) ? Object.assign({}, s, { state: "idle", read: true }) : s)
-    readonly property var alive: marked.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s))
+    readonly property var alive: marked.filter(s => s.state !== "ended" && now - s.at < 86400000 && !isUnused(s) && !isGone(s) && s.id !== readyVoice)
     // Terminal sessions have no tray icon: working or waiting is enough for them.
     readonly property bool running: tray.registered || alive.some(s => s.state !== "idle" && now - (s.beat || s.at) < 600000)
     readonly property var order: ({ waiting: 0, failed: 1, working: 2, pending: 3, idle: 4 })
@@ -87,18 +87,40 @@ PlasmoidItem {
     readonly property bool voice: Plasmoid.configuration.voice
     readonly property string voiceFolder: (Plasmoid.configuration.voiceFolder || home + "/" + T.tr("Voice conversations")).replace(/^~(?=\/|$)/, home).replace(/\/+$/, "")
     readonly property string voiceName: voiceFolder.split("/").filter(p => p).pop() || ""
-    readonly property var lastVoice: files.filter(s => s.project === voiceName && (s.title || s.cost) && now - s.at < 10800000)
+    // The session made ahead for the next call (open.py --prepare): no conversation yet.
+    property string readyVoice: ""
+    readonly property var lastVoice: files.filter(s => s.project === voiceName && s.id !== readyVoice && (s.title || s.cost) && now - s.at < 10800000)
         .reduce((best, s) => !best || s.at > best.at ? s : best, null)
     // The latest three voice conversations (session files are kept for a week), for the clock's list.
-    readonly property var recentVoices: files.filter(s => s.project === voiceName && (s.title || s.cost))
+    readonly property var recentVoices: files.filter(s => s.project === voiceName && s.id !== readyVoice && (s.title || s.cost))
         .sort((a, b) => b.at - a.at).slice(0, 3)
     function quote(text) { return "'" + String(text).replace(/'/g, "'\\''") + "'"; }
     // The call runs in a window of its own (window=new): once it has started, the window in front
     // before the click comes back over it. Only a call that did not start leaves its window in
     // front, for a click by hand.
     property var prevTask: null
+    // A minimized Claude window shows no page (it does not render), so the call could neither
+    // start nor last: it is restored first, stays behind the other windows during the call and is
+    // minimized again once the follower is done.
+    property bool claudeWasMinimized: false
+    function claudeRow() {
+        for (var i = 0; i < tasks.count; i++) {
+            var app = String(tasks.data(tasks.index(i, 0), TaskManager.AbstractTasksModel.AppId) || "");
+            if (app.indexOf("com.anthropic.Claude") === 0 || app.toLowerCase() === "claude") return i;
+        }
+        return -1;
+    }
     function rememberWindows() {
         prevTask = tasks.activeTask.row < 0 ? null : tasks.makePersistentModelIndex(tasks.activeTask.row);
+        var row = claudeRow();
+        claudeWasMinimized = row >= 0 && !!tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized);
+        if (claudeWasMinimized) tasks.requestToggleMinimized(tasks.index(row, 0));
+    }
+    function hideClaudeAgain() {
+        var row = claudeRow();
+        if (claudeWasMinimized && row >= 0 && !claudeInFront() && !tasks.data(tasks.index(row, 0), TaskManager.AbstractTasksModel.IsMinimized))
+            tasks.requestToggleMinimized(tasks.index(row, 0));
+        claudeWasMinimized = false;
     }
     // The call's window is never minimized: the app ends a call whose page goes out of view. It
     // only goes behind the window that was in front before the click.
@@ -120,15 +142,14 @@ PlasmoidItem {
     }
     // The first message makes the session (and its transcript, where the call's words go) before
     // the call starts; the bubble leaves it and its reply out.
-    function newVoice() {
-        var first = T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm"));
-        startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(first));
-    }
+    function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
+    function newVoice() { startVoice("--voice " + quote(voiceFolder) + " --prompt " + quote(firstMessage())); }
     // A click while it connects gives up: the starter stops looking for the call's button.
     function cancelVoice() {
         voiceStarting = false;
         voiceCommand = "";
         prevTask = null;
+        hideClaudeAgain();
         launcher.connectSource("pkill -f -- 'open[.]py --voice' ; true");
     }
     function resumeVoice(id) { if (/^[0-9a-f-]{36}$/.test(id || "")) startVoice("--voice-resume " + id); }
@@ -140,14 +161,27 @@ PlasmoidItem {
     // A new conversation's title comes from its starting message (the same for all of them): the
     // first thing you say names it on the bar and in the clock's list, unless it has a name.
     onCallChanged: {
-        if (!call || !call.active || !call.you || !lastVoice || names[lastVoice.id]) return;
-        if (lastVoice.title && lastVoice.title.indexOf(voiceName) !== 0) return;
+        if (!call || !call.active || !call.you || !call.session || names[call.session]) return;
+        var s = files.find(f => f.id === call.session);
+        if (s && s.title && s.title.indexOf(voiceName) !== 0) return;
         var words = call.you.replace(/^…/, "").split(/\s+/).slice(0, 7).join(" ").replace(/[,.;:!?]+$/, "");
-        if (words) rename(lastVoice.id, words);
+        if (words) rename(call.session, words);
     }
     readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)
     // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
-    P5Support.DataSource { id: follower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
+    // When the call is over the next call's session is made ahead (open.py --prepare), so the
+    // next click only opens it and starts the call (~0.7 s instead of ~2.5 s). Making it shows
+    // it in the Claude window for ~3 s, so only while that window is not in front; it goes back
+    // to the session it showed. Then Claude is minimized again if it was before the call.
+    P5Support.DataSource {
+        id: follower; engine: "executable"
+        onNewData: (source) => {
+            disconnectSource(source);
+            if (root.claudeInFront()) root.hideClaudeAgain();
+            else preparer.connectSource(root.py + " --prepare " + root.quote(root.voiceFolder) + " --prompt " + root.quote(root.firstMessage()) + "; true");
+        }
+    }
+    P5Support.DataSource { id: preparer; engine: "executable"; onNewData: (source) => { disconnectSource(source); root.hideClaudeAgain(); } }
     function followCall() { follower.connectSource(py + " --follow " + quote(voiceFolder) + "; true"); }
 
     // Shown name: a custom one from the popup, else the conversation title, else the project.
@@ -262,12 +296,12 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source);
             if (!source.startsWith("awk")) return;
-            var files = [], usage = root.usage, call = root.call, torn = false;
+            var files = [], usage = root.usage, call = root.call, ready = "", torn = false;
             String(data["stdout"]).split("\n").forEach(line => {
                 if (!line) return;
                 try {
                     var o = JSON.parse(line);
-                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.id) files.push(o);
+                    if (o.limits) usage = o; else if (o.voice) call = o; else if (o.voice_ready) ready = o.id; else if (o.id) files.push(o);
                 } catch (e) { torn = true; }
             });
             // A file caught halfway through a write: its session keeps the last reading, and the
@@ -280,6 +314,7 @@ PlasmoidItem {
             root.files = files;
             root.usage = usage;
             root.call = call;
+            root.readyVoice = ready;
             root.now = Date.now();
         }
     }
