@@ -463,13 +463,10 @@ class Talk:
                 at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
                 if at >= self.since:
                     text = o["content"][m.end():].strip()
-                    # In a silent call Claude's spoken lines are not shown (the voice is muted and only
-                    # fills time: "on it", "done"): its model's written answers are, below.
-                    if m.group(1) == "User":
-                        self.starter = False  # what follows answers you
-                    if m.group(1) == "User" or not SILENT:
-                        self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
-                        del self.talk[:-400]
+                    # Claude's lines show as text in a silent call too (its voice is muted): the voice
+                    # answers small talk itself, without the session's model.
+                    self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
+                    del self.talk[:-400]
                     if m.group(1) == "User" and self.on_you:
                         self.on_you(text, at)
                     if at >= self.said[m.group(1)][1]:
@@ -481,19 +478,12 @@ class Talk:
             content = (o.get("message") or {}).get("content")
             if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
                 self.you_at = o.get("timestamp") or self.you_at
-                typed = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-                # The widget's message that made the session: its reply ("ready") is no answer.
-                self.starter = bool(self.skip) and self.skip in typed
         elif kind == "assistant":
             content = (o.get("message") or {}).get("content")
             parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(content, list) else []
             if any(t.strip() for t in parts):
                 self.claude = plain(" ".join(parts))
                 self.claude_at = o.get("timestamp") or self.claude_at
-                if SILENT and self.claude_at >= self.since and not getattr(self, "starter", False):
-                    self.talk.append(("claude", self.claude, self.claude_at))
-                    del self.talk[:-400]
-                    self.said["Claude"] = (self.claude, self.claude_at)
 
     def result(self):
         you, claude, you_at, claude_at = self.you, self.claude, self.you_at, self.claude_at
@@ -594,6 +584,7 @@ def quick_command(text, said_at):
         return
     if time.time() - said > 8:
         return
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run with -I: no script folder on the path
     import fastpath
     action = fastpath.match(text)
     if not action:

@@ -238,8 +238,7 @@ PlasmoidItem {
     // The call is up but Claude does not hear you yet (it connects for about a second after the
     // button): the tile stays amber with "Connecting…" until the microphone is really on, so the
     // first words are not lost.
-    readonly property bool hearing: inCall && !voiceStarting && !!call && call.active
-        && (call.phase ? call.phase !== "connecting" : call.state !== "live" || now - call.at > 2500)
+    readonly property bool hearing: inCall && !voiceStarting && !!call && call.active && call.phase !== "connecting"
     // The first message makes the session (and its transcript, where the call's words go) before
     // the call starts; the bubble leaves it and its reply out.
     function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
