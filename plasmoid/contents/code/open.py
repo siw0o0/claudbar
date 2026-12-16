@@ -437,68 +437,78 @@ def plain(text):
 VOICE_LINE = re.compile(r"^(User|Claude) \(voice\):\s*", re.M)
 
 
-def last_words(path, since="", skip=""):
-    """What you and Claude said last in the call. The app writes every utterance of a call to the
-    session's transcript as it is said (system entries, subtype voice_call_talk: "User (voice): ..."
-    and "Claude (voice): ..."). Without those (an older app), the last prompt the call passed on
-    and Claude's last reply in the session. Only what was said from `since` on (an ISO time in UTC)
-    counts: a call that goes back to an older conversation starts with an empty bubble."""
-    you = claude = ""
-    you_at = claude_at = ""
-    said = {"User": ("", ""), "Claude": ("", "")}
-    talk = []
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            start = max(0, f.tell() - 400000)
-            f.seek(start)
-            # Read from the middle of the file, the first line is cut: it is left out.
-            tail = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
-    except OSError:
-        return "", "", "", []
-    for line in tail:
+class Talk:
+    """What you and Claude said in the call, line by line from the session's transcript. The app
+    writes every utterance of a call there as it is said (system entries, subtype voice_call_talk:
+    "User (voice): ..." and "Claude (voice): ..."). Without those (an older app), the last prompt
+    the call passed on and Claude's last reply in the session. Only what was said from `since` on
+    (an ISO time in UTC) counts: a call that goes back to an older conversation starts empty."""
+
+    def __init__(self, since="", skip=""):
+        self.since, self.skip = since, skip
+        self.you = self.claude = self.you_at = self.claude_at = ""
+        self.said = {"User": ("", ""), "Claude": ("", "")}
+        self.talk = []
+
+    def feed(self, line):
         try:
             o = json.loads(line)
         except ValueError:
-            continue
+            return
         kind = o.get("type")
         if kind == "system" and o.get("subtype") == "voice_call_talk":
             m = VOICE_LINE.search(o.get("content") or "")
             if m:
                 at = (o.get("origin") or {}).get("saidAt") or o.get("timestamp") or ""
-                if at >= since:
+                if at >= self.since:
                     text = o["content"][m.end():].strip()
-                    talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
-                    if at >= said[m.group(1)][1]:
-                        said[m.group(1)] = (text, at)
-            continue
+                    self.talk.append(("you" if m.group(1) == "User" else "claude", plain(text), at))
+                    del self.talk[:-400]
+                    if at >= self.said[m.group(1)][1]:
+                        self.said[m.group(1)] = (text, at)
+            return
         if kind == "last-prompt" and o.get("lastPrompt"):
-            you = o["lastPrompt"]
+            self.you = o["lastPrompt"]
         elif kind == "user" and not o.get("isMeta"):
             content = (o.get("message") or {}).get("content")
             if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
-                you_at = o.get("timestamp") or you_at
+                self.you_at = o.get("timestamp") or self.you_at
         elif kind == "assistant":
             content = (o.get("message") or {}).get("content")
             parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(content, list) else []
             if any(t.strip() for t in parts):
-                claude = plain(" ".join(parts))
-                claude_at = o.get("timestamp") or claude_at
-    if said["User"][0] or said["Claude"][0]:
-        (you, you_at), (claude, claude_at) = said["User"], said["Claude"]
-    else:
-        # The message the widget sent to make the session, and the reply to it, are no talk.
-        if skip and you.startswith(skip):
-            you = claude = ""
-        if you_at < since:
-            you = ""
-        if claude_at < since:
-            claude = ""
-    # A reply older than the last thing you said belongs to the question before: Claude is on it.
-    if you_at and claude_at and claude_at < you_at:
-        claude = claude_at = ""
-    talk.sort(key=lambda t: t[2])
-    return plain(you), plain(claude), claude_at, talk[-80:]
+                self.claude = plain(" ".join(parts))
+                self.claude_at = o.get("timestamp") or self.claude_at
+
+    def result(self):
+        you, claude, you_at, claude_at = self.you, self.claude, self.you_at, self.claude_at
+        if self.said["User"][0] or self.said["Claude"][0]:
+            (you, you_at), (claude, claude_at) = self.said["User"], self.said["Claude"]
+        else:
+            # The message the widget sent to make the session, and the reply to it, are no talk.
+            if self.skip and you.startswith(self.skip):
+                you = claude = ""
+            if you_at < self.since:
+                you = ""
+            if claude_at < self.since:
+                claude = ""
+        # A reply older than the last thing you said belongs to the question before: Claude is on it.
+        if you_at and claude_at and claude_at < you_at:
+            claude = claude_at = ""
+        talk = sorted(self.talk, key=lambda t: t[2])
+        return plain(you), plain(claude), claude_at, talk[-80:]
+
+
+def last_words(path, since="", skip=""):
+    """Talk over a whole transcript file at once."""
+    talk = Talk(since, skip)
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                talk.feed(line.decode("utf-8", "replace"))
+    except OSError:
+        return "", "", "", []
+    return talk.result()
 
 
 def latest(text, size=320):
@@ -510,29 +520,50 @@ def latest(text, size=320):
 
 
 class Words:
-    """last_words of the call's transcript, read again only when the file changed."""
+    """The call's talk, read from its transcript as it grows: the whole file once, then only what
+    was added (a long session's file holds far more than the call; nothing of the call is lost)."""
 
     def __init__(self, skip="", session=""):
-        self.key = None
-        self.value = ("", "", "", [])
         self.skip = skip
         self.session = session
+        self.path = None
+        self.offset = 0
+        self.rest = b""
+        self.talk = None
+        self.value = ("", "", "", [])
 
     def read(self, folder, since):
         newest = transcript(folder)
-        # The call's own session when the starter named it (another may be newer: one made ahead).
+        # The call's own session when the starter named it.
         path = os.path.join(os.path.dirname(newest), self.session + ".jsonl") if newest and self.session else newest
         try:
-            stat = os.stat(path) if path else None
+            size = os.path.getsize(path) if path else -1
         except OSError:
-            stat = None
-        if stat is None or stat.st_mtime < since - 5:
+            size = -1
+        if size < 0:
             return "", "", "", []
-        key = (path, stat.st_mtime_ns, stat.st_size)
-        if key != self.key:
+        if path != self.path or size < self.offset or self.talk is None:
             began = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 5))
-            self.key, self.value = key, last_words(path, began, self.skip)
+            self.path, self.offset, self.rest, self.talk = path, 0, b"", Talk(began, self.skip)
+        if size > self.offset:
+            try:
+                with open(path, "rb") as f:
+                    f.seek(self.offset)
+                    data = self.rest + f.read(size - self.offset)
+            except OSError:
+                return self.value
+            self.offset = size
+            lines = data.split(b"\n")
+            self.rest = lines.pop()  # a line still being written
+            for line in lines:
+                if line:
+                    self.talk.feed(line.decode("utf-8", "replace"))
+            self.value = self.talk.result()
         return self.value
+
+    @property
+    def key(self):
+        return (self.path,) if self.path else None
 
 
 def write_call(state):
