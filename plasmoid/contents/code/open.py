@@ -217,6 +217,36 @@ def document_node(n):
     return None
 
 
+def session_made(folder, marker, since):
+    """True once a transcript in the folder, written since the click, holds the first message and
+    Claude's reply to it: the call then starts on a quiet session, with nothing for it to report."""
+    path = transcript(folder)
+    try:
+        if not path or os.path.getmtime(path) < since - 2:
+            return False
+        asked_ = False
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not asked_:
+                    asked_ = marker in line and '"type":"user"' in line.replace(" ", "")
+                    continue
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if o.get("type") == "system" and o.get("subtype") in ("stop_hook_summary", "turn_duration"):
+                    return True
+                if o.get("type") == "assistant":
+                    content = (o.get("message") or {}).get("content")
+                    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in content) \
+                            and (o.get("message") or {}).get("stop_reason") in ("end_turn", None):
+                        replied = True
+                        return replied
+        return False
+    except OSError:
+        return False
+
+
 def asked(doc, marker):
     """True once the page shows the first message as sent ("You said: ..."): the session exists."""
     for n in nodes(doc):
@@ -244,6 +274,8 @@ def call(folder, before, wait=25.0, dry=False, prompt=""):
 
     note(before=[doc for n, doc in before.values()], prompt=prompt)
     marker = prompt[:40]
+    wall = time.time()
+    made = False
     sent_in = None  # the page the first message went out on
     seen = None
     while time.monotonic() - start < wait:
@@ -288,14 +320,19 @@ def call(folder, before, wait=25.0, dry=False, prompt=""):
                 time.sleep(0.3)
                 continue
             if sent_in is not None:
-                # The call starts on the page that shows the first message as sent.
-                for n, doc in found.values():
-                    page = document_node(n)
-                    if page is not None and asked(page, marker):
-                        pressed = press(n)
-                        note(pressed=pressed, doc=doc)
-                        if pressed:
-                            return True
+                # The call starts once the session's transcript holds the first message: from
+                # then on the app writes the call's words there. Its button is the new session's
+                # (a page other than the one shown before the click).
+                if not made and session_made(folder, marker, wall):
+                    made = True
+                    note(session=True)
+                if made:
+                    for n, doc in found.values():
+                        if not any(doc == d for k, (m_, d) in before.items()):
+                            pressed = press(n)
+                            note(pressed=pressed, doc=doc)
+                            if pressed:
+                                return True
                 time.sleep(0.25)
                 continue
             if new:
@@ -402,13 +439,13 @@ def last_words(path, since="", skip=""):
     if said["User"][0] or said["Claude"][0]:
         (you, you_at), (claude, claude_at) = said["User"], said["Claude"]
     else:
+        # The message the widget sent to make the session, and the reply to it, are no talk.
+        if skip and you.startswith(skip):
+            you = claude = ""
         if you_at < since:
             you = ""
         if claude_at < since:
             claude = ""
-        # The message the widget sent to make the session, and the reply to it, are no talk.
-        if skip and you.startswith(skip):
-            you = claude = ""
     # A reply older than the last thing you said belongs to the question before: Claude is on it.
     if you_at and claude_at and claude_at < you_at:
         claude = ""
@@ -594,6 +631,9 @@ def follow(folder="", limit=3 * 3600):
             you, claude = words.read(folder, started_at)
             if not you and not claude and end_button is not None and doc is not None:
                 you, claude = page_words(doc)
+                # The page shows the message that made the session too: no talk either.
+                if first and first in you:
+                    you = claude = ""
             current = {"active": True, "state": state, "you": latest(you, 200), "claude": latest(claude)}
             # Rewritten at least every 10 s: the panel takes a silent file for a call that is over.
             if current != last or now - written > 10:
@@ -607,56 +647,52 @@ def follow(folder="", limit=3 * 3600):
     write_call({"active": False, "state": "", "you": "", "claude": ""})
 
 
-KWIN_SHOW = """const app = "com.anthropic.Claude";
-for (const w of workspace.windowList())
-    if (w.normalWindow && (w.desktopFileName === app || w.resourceClass === app) && w.minimized) w.minimized = false;
-"""
-KWIN_HIDE = """const app = "com.anthropic.Claude";
-for (const w of workspace.windowList())
-    if (w.normalWindow && (w.desktopFileName === app || w.resourceClass === app) && w !== workspace.activeWindow) w.minimized = true;
-"""
-
-
-def kwin(script):
-    """Runs a short KWin script over D-Bus (load, run, unload)."""
-    path = os.path.join(os.path.expanduser("~/.cache/claudbar"), "kwin-voice.js")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(script)
-    call_ = ["gdbus", "call", "--session", "--dest", "org.kde.KWin"]
-    try:
-        subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-voice"], capture_output=True, timeout=3)
-        out = subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", path, "claudbar-voice"], capture_output=True, timeout=3, text=True).stdout
-        number = re.search(r"-?\d+", out or "")
-        if number and int(number.group()) >= 0:
-            subprocess.run(call_ + ["--object-path", "/Scripting/Script%s" % number.group(), "--method", "org.kde.kwin.Script.run"], capture_output=True, timeout=3)
-        subprocess.run(call_ + ["--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", "claudbar-voice"], capture_output=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        pass
+END_LOG = os.path.expanduser("~/.cache/claudbar/voice-end.jsonl")
 
 
 def end_call(folder=""):
-    """Presses End call. With the window minimized the app may not show the button: the window
-    comes back unfocused for the moment it takes, then goes back down."""
+    """Presses End call. A press the bus reports as failed counts once the button is gone. Only
+    when no window shows the button does the call's session come back into view (which itself
+    ends the call: the app ends a call whose page goes out of view)."""
+    start = time.monotonic()
+    log = open(END_LOG, "w", encoding="utf-8")
+
+    def note(**what):
+        log.write(json.dumps(dict(t=round(time.monotonic() - start, 2), **what), ensure_ascii=False) + "\n")
+        log.flush()
+
+    def gone():
+        app_ = claude_app(Atspi_)
+        return app_ is not None and next(buttons(app_, END, on_screen=False), None) is None
+
     app = claude_app(Atspi_)
     b = next(buttons(app, END, on_screen=False), None) if app else None
-    if b is not None and press(b):
-        return True
-    # The window may show another session: the call's own session comes back first.
+    note(found=b is not None)
+    if b is not None:
+        pressed = press(b)
+        note(pressed=pressed)
+        for _ in range(10):
+            if gone():
+                note(gone=True)
+                return True
+            time.sleep(0.1)
     path = transcript(folder)
     session = local_id(os.path.basename(path)[:-len(".jsonl")]) if path else None
+    note(fallback=session)
     if session:
         open_url("claude://code/continue?session=%s&source=claudbar" % session)
-    kwin(KWIN_SHOW)
     end = time.monotonic() + 4
-    done = False
-    while time.monotonic() < end and not done:
+    while time.monotonic() < end:
         app = claude_app(Atspi_)
         b = next(buttons(app, END, on_screen=False), None) if app else None
-        done = b is not None and press(b)
-        if not done:
-            time.sleep(0.2)
-    kwin(KWIN_HIDE)
-    return done
+        if b is not None:
+            press(b)
+        time.sleep(0.3)
+        if gone():
+            note(gone=True)
+            return True
+    note(gave_up=True)
+    return False
 
 
 Atspi_ = None
@@ -705,7 +741,7 @@ def main():
                 with open(VOICE_FILE, "w", encoding="utf-8") as f:
                     json.dump({"folder": folder, "section": os.path.basename(folder), "prompt": prompt}, f, ensure_ascii=False)
             sys.stdout.flush()
-            print("called" if Atspi_ and call(folder, before, wait=45.0 if prompt else 25.0, prompt=prompt) else "no-call")
+            print("called" if Atspi_ and call(folder, before, wait=30.0 if prompt else 25.0, prompt=prompt) else "no-call")
         return
     if sys.argv[1:2] == ["--voice-resume"]:
         # Back to a voice conversation: its chat opens and a new call starts in it.

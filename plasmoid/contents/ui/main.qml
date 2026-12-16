@@ -110,7 +110,7 @@ PlasmoidItem {
     property string voiceCommand: ""
     // From the click until the call is up (or failed) the tile already shows it as switched on.
     property bool voiceStarting: false
-    Timer { interval: 40000; running: root.voiceStarting; onTriggered: root.voiceStarting = false }
+    Timer { interval: 35000; running: root.voiceStarting; onTriggered: root.voiceStarting = false }
     function startVoice(args) {
         voiceStarting = true;
         rememberWindows();
