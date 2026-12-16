@@ -792,6 +792,16 @@ if (prev && !claude(prev))
 RELEASE_CLAUDE = """const claude = w => %s;
 workspace.windowActivated.connect(w => { if (claude(w) && w.keepBelow) { w.keepBelow = false; workspace.activeWindow = w; } });
 """ % CLAUDE_WINDOW.replace("w.normalWindow", "w && w.normalWindow")
+# Ready for the next call: a minimized Claude window renders nothing and takes ~1 s to wake, so
+# it waits below the other windows instead (unseen while they cover it), unless it is in use or
+# the desktop is being shown.
+READY_CLAUDE = """if (!workspace.showingDesktop)
+    for (const w of workspace.windowList())
+        if (%s && w !== workspace.activeWindow) {
+            w.keepBelow = true;
+            if (w.minimized) w.minimized = false;
+        }
+""" % CLAUDE_WINDOW
 # After it: back among the other windows, and minimized again when it was (MINIMIZE).
 HIDE_CLAUDE = """for (const w of workspace.windowList())
     if (%s) {
@@ -834,6 +844,13 @@ def show_claude():
     """Claude's window below the others, back from minimized; the focus guard stays loaded until
     kwin_unload("claudbar-guard")."""
     kwin(SHOW_CLAUDE, "claudbar-guard", keep=True)
+
+
+def ready_claude():
+    """Claude's window below the others and not minimized; bringing it up yourself still works."""
+    kwin_unload("claudbar-guard")
+    kwin(READY_CLAUDE)
+    kwin(RELEASE_CLAUDE, "claudbar-release", keep=True)
 
 
 def hide_claude(minimize):
@@ -944,7 +961,10 @@ def cool(minimize):
         open_url("claude://code/continue?session=%s&source=claudbar" % back)
         time.sleep(0.3)
     kwin_unload("claudbar-guard")
-    hide_claude(minimize)
+    if minimize:
+        hide_claude(True)
+    else:
+        ready_claude()
 
 
 def start_voice(folder, prompt, new=False):
@@ -1037,6 +1057,9 @@ def main():
         return
     if sys.argv[1:2] == ["--cool"]:
         cool("--minimize" in sys.argv[2:])
+        return
+    if sys.argv[1:2] == ["--ready"]:
+        ready_claude()
         return
     if sys.argv[1:2] == ["--hide-claude"]:
         hide_claude("--minimize" in sys.argv[2:])
