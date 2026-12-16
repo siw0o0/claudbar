@@ -137,6 +137,14 @@ PlasmoidItem {
     function endVoice() { endedAt = Date.now(); launcher.connectSource(py + " --end " + quote(voiceFolder) + "; true"); }
     // The call as the follower last wrote it: active, state, newest line of text.
     property var call: null
+    // A new conversation's title comes from its starting message (the same for all of them): the
+    // first thing you say names it on the bar and in the clock's list, unless it has a name.
+    onCallChanged: {
+        if (!call || !call.active || !call.you || !lastVoice || names[lastVoice.id]) return;
+        if (lastVoice.title && lastVoice.title.indexOf(voiceName) !== 0) return;
+        var words = call.you.replace(/^…/, "").split(/\s+/).slice(0, 7).join(" ").replace(/[,.;:!?]+$/, "");
+        if (words) rename(lastVoice.id, words);
+    }
     readonly property bool inCall: voiceStarting || (!!call && call.active && now - call.at < 30000 && call.at > endedAt + 7000)
     // The follower reads the call from the app while it lasts; --debug logs the page for tuning.
     P5Support.DataSource { id: follower; engine: "executable"; onNewData: (source) => disconnectSource(source) }
