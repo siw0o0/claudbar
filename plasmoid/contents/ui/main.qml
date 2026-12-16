@@ -142,17 +142,12 @@ PlasmoidItem {
         hoverMic(micHover || barHover);
     }
     // You bringing Claude up during a warm-up: it goes back to the session it showed at once.
-    // Coming to Claude during a call: its window shows again the session it showed before (the call
-    // goes on in the app's call bar), once per call.
-    property bool wentBack: false
+    // The main window shows the call's session while the call lasts (the app ends a call whose page
+    // goes out of view); once the call is over it goes back to the session it showed before.
     Connections {
         target: tasks
         function onActiveTaskChanged() {
             if (root.warmed && !root.voiceStarting && !root.inCall && root.claudeInFront()) coolDown.triggered();
-            if (root.inCall && !root.voiceStarting && !root.wentBack && root.claudeInFront()) {
-                root.wentBack = true;
-                windower.connectSource(root.py + " --back; true # " + Date.now());
-            }
         }
     }
     // Only a pointer that stays a moment: passing over on the way elsewhere is no hover.
@@ -236,7 +231,15 @@ PlasmoidItem {
             root.waitAgain();
         }
     }
-    onInCallChanged: { waitAgain(); if (!inCall) wentBack = false; }
+    onInCallChanged: {
+        waitAgain();
+        if (!inCall) windower.connectSource(py + " --back; true # " + Date.now());
+    }
+    // The call is up but Claude does not hear you yet (it connects for about a second after the
+    // button): the tile stays amber with "Connecting…" until the microphone is really on, so the
+    // first words are not lost.
+    readonly property bool hearing: inCall && !voiceStarting && !!call && call.active
+        && (call.phase ? call.phase !== "connecting" : call.state !== "live" || now - call.at > 2500)
     // The first message makes the session (and its transcript, where the call's words go) before
     // the call starts; the bubble leaves it and its reply out.
     function firstMessage() { return T.tr("%1 · %2. Reply with one word: ready.", voiceName, Qt.formatDateTime(new Date(), "dd.MM HH:mm")); }
@@ -729,7 +732,7 @@ PlasmoidItem {
             width: visible ? side : 0
             radius: root.tiles ? 12 : root.claude ? 10 : 8
             // During a call the tile turns red with a light ring that breathes: plainly switched on.
-            color: root.inCall ? "#c8372d" : root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
+            color: root.hearing ? "#c8372d" : root.inCall ? "#c98a1b" : root.tiles ? root.pills.voice.bg : root.claude ? "#2b2a27" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.06)
             Behavior on color { ColorAnimation { duration: 250 } }
             // During a call the tile breathes, and a click hangs up.
             Rectangle {
@@ -790,7 +793,7 @@ PlasmoidItem {
                     PlasmaComponents3.Label {
                         id: bubbleState
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14; leftMargin: 20; rightMargin: 20 }
-                        text: root.voiceStarting ? T.tr("Connecting…")
+                        text: root.voiceStarting || !root.hearing ? T.tr("Connecting… wait a moment")
                             : root.call && root.call.live ? T.tr("Call on · listening")
                             : root.call && (root.call.phase === "processing" || root.call.phase === "thinking") ? T.tr("Claude is answering…")
                             : root.call && root.call.phase === "speaking" ? T.tr("Call on · Claude is speaking")

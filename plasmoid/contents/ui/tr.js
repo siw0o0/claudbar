@@ -48,6 +48,7 @@ var catalogs = {
         "End the call": "Zakończ rozmowę",
         "You": "Ty",
         "Connecting…": "Łączę…",
+        "Connecting… wait a moment": "Łączę… poczekaj chwilę",
         "Cancel": "Anuluj",
         "Click: talk": "Klik: rozmowa",
         "Hold: new conversation": "Przytrzymaj: nowa rozmowa",

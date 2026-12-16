@@ -1184,39 +1184,13 @@ def start_voice(folder, prompt, new=False):
     called = False
     back = shown()
     try:
-        called = start_voice_(folder, prompt, new, back)
-        if called:
-            go_back(back)
-        return called
+        # Not back to `back` now: the app ends a call whose page goes out of view (checked:
+        # the call dropped ~3 s after). The widget goes back once the call is over (--back).
+        return start_voice_(folder, prompt, new, back)
     finally:
         kwin_unload("claudbar-guard")
         if called:
             kwin(RELEASE_CLAUDE, "claudbar-release", keep=True)
-
-
-def go_back(back):
-    """The call is on: the main window shows again the session it showed before (the app keeps the
-    call going in its call bar), so starting a call never takes you away from where you were."""
-    try:
-        with open(VOICE_FILE, encoding="utf-8") as f:
-            session = json.load(f).get("session") or ""
-    except (OSError, ValueError):
-        session = ""
-    voice_local = local_id(session) if session else ""
-    if not back or back == voice_local:
-        return
-    time.sleep(0.6)  # the call connects first
-    if shown() == back:
-        return
-    open_url("claude://code/continue?session=%s&source=claudbar" % back)
-    time.sleep(0.8)  # the app takes the focus a moment after a link: the guard is still on
-    # Should the app end the call when its page goes (older versions did), the call comes back.
-    app = claude_app(Atspi_)
-    if app is not None and first_button(app, END, on_screen=False) is None:
-        with open(os.path.expanduser("~/.cache/claudbar/voice-start.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"back": back, "ended_the_call": True}) + "\n")
-        open_url("claude://code/continue?session=%s&source=claudbar" % voice_local)
-        call("", {}, wait=8.0, focus=voice_local)
 
 
 def start_voice_(folder, prompt, new=False, back=""):
@@ -1296,15 +1270,18 @@ def main():
         cool("--minimize" in sys.argv[2:])
         return
     if sys.argv[1:2] == ["--back"]:
-        # You came to Claude during a call: its window shows again the session it showed before
-        # the call (the call goes on in the app's call bar).
+        # The call is over: Claude's main window shows again the session it showed before it.
         try:
             with open(VOICE_FILE, encoding="utf-8") as f:
                 back = json.load(f).get("back") or ""
         except (OSError, ValueError):
             back = ""
         if back and shown() != back:
+            # Behind the other windows with the focus guard on: the link must not bring Claude up.
+            show_claude()
             open_url("claude://code/continue?session=%s&source=claudbar" % back)
+            time.sleep(0.8)
+            ready_claude()
         return
     if sys.argv[1:2] == ["--ready"]:
         ready_claude()
