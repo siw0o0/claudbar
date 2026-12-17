@@ -713,6 +713,15 @@ PlasmoidItem {
                             color: entry.item.state === "waiting" ? root.warn : entry.item.state === "failed" ? root.alert : root.tiles ? root.pills.session.dim : Kirigami.Theme.textColor
                             opacity: entry.item.state === "waiting" || entry.item.state === "failed" || root.tiles ? 1 : 0.65
                         }
+                        // Output speed of the session's current or last turn; blank until measured.
+                        PlasmaComponents3.Label {
+                            Layout.preferredWidth: entry.unit * (root.tiles ? 4.2 : 3.4)
+                            horizontalAlignment: Text.AlignRight
+                            text: entry.item.tpsWall > 0 ? entry.item.tpsWall + " tok/s" : ""
+                            font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
+                            color: root.tiles ? root.pills.session.dim : Kirigami.Theme.textColor
+                            opacity: root.claude || root.tiles ? 1 : 0.65
+                        }
                         Bar {
                             Layout.preferredWidth: entry.unit * 2.2
                             value: entry.item.context || 0
