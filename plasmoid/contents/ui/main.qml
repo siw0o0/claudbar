@@ -833,6 +833,22 @@ PlasmoidItem {
                             opacity: root.claude || root.tiles ? 1 : 0.8
                         }
                         // Buttons stay in the layout and only fade in, so the row keeps its width.
+                        // The session's project folder, in the file manager or a terminal there.
+                        Repeater {
+                            model: [{ icon: "folder-open-symbolic", tip: T.tr("Open the folder"), act: "folder" }, { icon: "utilities-terminal-symbolic", tip: T.tr("Open a terminal here"), act: "terminal" }]
+                            delegate: PlasmaComponents3.ToolButton {
+                                required property var modelData
+                                icon.name: modelData.icon
+                                display: PlasmaComponents3.AbstractButton.IconOnly
+                                text: modelData.tip
+                                enabled: !!entry.item.cwd
+                                Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
+                                Layout.preferredHeight: Layout.preferredWidth
+                                opacity: entry.item.cwd && (entry.containsMouse || hovered) ? 1 : 0
+                                onClicked: { root.openPlace(entry.item, modelData.act); root.expanded = false; }
+                                PlasmaComponents3.ToolTip { text: parent.text + "\n" + (entry.item.cwd || "") }
+                            }
+                        }
                         PlasmaComponents3.ToolButton {
                             icon.name: "window-pin"
                             display: PlasmaComponents3.AbstractButton.IconOnly

@@ -7,6 +7,9 @@ type On = Parameters<typeof mock.clock>[0]
 const ID = '00000000-0000-4000-8000-000000000000'
 const FILE = `/home/test/.cache/claudbar/sessions/${ID}.json`
 
+// The session's directory; a test may move it, as a shell cd would.
+let place = '/work/project'
+
 const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = []) => {
   const files = new Map<string, string>()
   const clock = mock.clock(on)
@@ -18,7 +21,8 @@ const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsA
     return { value: text }
   })
   on('session.id', () => ({ value: ID }))
-  on('session.cwd', () => ({ value: '/work/project' }))
+  on('session.cwd', () => ({ value: place }))
+  on('session.root', () => ({ value: '/work' }))
   on('session.model', () => ({ value: 'claude-test' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { percent: 5, window: 200000 }, rateLimits } }))
   on('agent.list', () => ({ value: [] }))
@@ -198,4 +202,25 @@ test("a workflow's agents are counted apart from subagents, while the workflow r
   await $.turn.complete({ turnId: 't2', reason: 'answer', answer: 'Done.', durationMs: 0, isAborted: false })
   await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] })
   expect(state()).toMatchObject({ state: 'idle', wfAgents: 0 })
+})
+
+test('the folder buttons follow the repository of the files edited and a shell cd', async ($, on) => {
+  place = '/work'
+  const state = engine(on)
+  on('fs.exists', (_, e) => ({ value: e.path === '/work/app/.git' || e.path === '/work/lib/.git' }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.turn.start({ text: 'fix it', turnId: 't1' })
+  expect(state()).toMatchObject({ cwd: '/work', project: 'work' })
+
+  // Reading a file elsewhere moves nothing; editing one inside a repository moves to its root.
+  await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/work/lib/notes.md' })
+  expect(state().cwd).toBe('/work')
+  await $.tool.call({ tool: 'Edit', tool_use_id: 'u2', file_path: '/work/app/src/main.ts', old_string: 'a', new_string: 'b' })
+  expect(state()).toMatchObject({ cwd: '/work/app', project: 'app' })
+
+  // A shell cd into another project follows it.
+  place = '/work/lib/src'
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u3', command: 'cd /work/lib/src' })
+  expect(state()).toMatchObject({ cwd: '/work/lib', project: 'lib' })
+  place = '/work/project'
 })

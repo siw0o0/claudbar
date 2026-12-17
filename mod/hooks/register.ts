@@ -133,7 +133,7 @@ const base = async ($: EngineInterface): Promise<Session> => {
     const saved = JSON.parse(await $.fs.read(await fileOf($, id))) as Session
     const fresh = now - (saved.beat ?? saved.at) < 120000 && saved.state !== 'ended'
     if (saved.id === id && (fresh || saved.state === 'idle'))
-      return (session = { ...saved, cwd, agents: 0, tasks: saved.tasks ?? 0, beat: now })
+      return (session = { ...saved, cwd: saved.cwd ?? cwd, agents: 0, tasks: saved.tasks ?? 0, beat: now })
     // The conversation keeps its title across a resume, until the app sends it again.
     if (saved.id === id) restored = saved.title ?? null
   } catch {
@@ -247,6 +247,42 @@ const measure = async ($: EngineInterface) => {
 
 // After the permission decision the tool either ran or was refused: the session works again.
 // A question at the end of a turn names no tool and waits past it.
+// Sessions often start in one general folder and work in a project beneath it. The folder and
+// terminal buttons follow the work: the repository (else the folder) of the last file edited or
+// written, or the place a shell `cd` took the session.
+const edits = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+let shellCwd: string | null = null
+const repoOf = async ($: EngineInterface, dir: string) => {
+  const home = (await $.env.get('HOME')) ?? ''
+  for (let d = dir; d.length > 1 && d !== home; d = d.slice(0, d.lastIndexOf('/')) || '/') {
+    try {
+      if (await $.fs.exists(`${d}/.git`)) return d
+    } catch {
+      return dir
+    }
+  }
+  return dir
+}
+const follow = async ($: EngineInterface, place: string) => {
+  const cwd = await repoOf($, place)
+  if (cwd && cwd !== session?.cwd) await mark($, { cwd, project: cwd.split('/').filter(Boolean).pop() ?? cwd })
+}
+const track = async ($: EngineInterface, e: Record<string, unknown>) => {
+  try {
+    const file = typeof e.file_path === 'string' ? e.file_path : typeof e.notebook_path === 'string' ? e.notebook_path : null
+    if (edits.has(e.tool as string) && file?.startsWith('/')) return await follow($, file.slice(0, file.lastIndexOf('/')) || '/')
+    const now = await $.session.cwd()
+    // Measured from where the session started, so a cd made before a module reload still counts.
+    if (shellCwd === null) shellCwd = await $.session.root()
+    if (now !== shellCwd) {
+      shellCwd = now
+      await follow($, now)
+    }
+  } catch {
+    // The buttons keep the folder they had.
+  }
+}
+
 const resume = async ($: EngineInterface) => {
   if (session?.state === 'waiting' && session.tool) await mark($, { state: 'working' })
 }
@@ -363,7 +399,7 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     if (e.agentId === undefined) {
       // The app shows the wrap-up question as soon as it is asked, while the closing text still streams.
-      if (e.tool === 'mcp__ccd_turn__wrap_up' && (e as { ask?: unknown }).ask) {
+      if ((e.tool as string) === 'mcp__ccd_turn__wrap_up' && (e as { ask?: unknown }).ask) {
         asking = true
         await mark($, { state: 'waiting', tool: null })
       } else {
@@ -373,6 +409,9 @@ export const register: Register = on => {
           detail: describe(e as unknown as Record<string, unknown>),
         })
       }
+      const done = await next(e)
+      await track($, e as unknown as Record<string, unknown>)
+      return done
     }
     return next(e)
   })
