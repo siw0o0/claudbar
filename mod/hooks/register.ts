@@ -26,6 +26,8 @@ type Session = {
   agents: number
   // Background tasks and wake-ups a pending session waits for.
   tasks: number
+  // The same, by kind, for the widget to say what runs instead of "waiting for a task".
+  bg?: Background | null
   context: number | null
   cost: number | null
   // Output speed of the current (or last) main-loop turn, in tokens per second, tool runs left out.
@@ -37,6 +39,8 @@ type Session = {
   tpsTokens?: number | null
 }
 
+type Background = { agents: number; workflows: number; shells: number; monitors: number; other: number; wakes: number }
+
 // Reset on a module reload; the next event fills it in again.
 let session: Session | null = null
 
@@ -45,7 +49,7 @@ let session: Session | null = null
 let asking = false
 
 // What the turn left running when it stopped: its description and how many there are.
-let held: { detail: string | null; tasks: number } | null = null
+let held: { detail: string | null; tasks: number; bg: Background } | null = null
 
 // Subagents with a turn in progress.
 const agents = new Set<string>()
@@ -168,7 +172,7 @@ const mark = async ($: EngineInterface, change: Partial<Session>) => {
     const now = await $.clock.now()
     if (change.state && change.state !== s.state) s.since = now
     if ('tool' in change && !('detail' in change)) change = { ...change, detail: null }
-    if (change.state && change.state !== 'pending') change = { ...change, tasks: 0 }
+    if (change.state && change.state !== 'pending') change = { ...change, tasks: 0, bg: null }
     // `at` is the last thing the session did; a new reading of its context or cost is not one.
     const acted = 'state' in change || 'tool' in change || 'title' in change || 'agents' in change
     Object.assign(s, change, acted ? { at: now, beat: now } : { beat: now })
@@ -197,7 +201,7 @@ const text = (v: unknown) => (typeof v === 'string' && v.trim() ? (v.trim().spli
 
 // Background work still in flight when the turn stops, and wake-ups scheduled for later.
 type Stopped = {
-  background_tasks?: { status: string; description: string; command?: string; name?: string; agent_type?: string }[]
+  background_tasks?: { type: string; status: string; description: string; command?: string; name?: string; agent_type?: string }[]
   session_crons?: { prompt: string }[]
 }
 const over = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled'])
@@ -205,11 +209,20 @@ const leftRunning = (e: Stopped) => {
   const tasks = (e.background_tasks ?? []).filter(t => !over.has(t.status))
   const crons = e.session_crons ?? []
   if (tasks.length + crons.length === 0) return null
+  const of = (type: string) => tasks.filter(t => t.type === type).length
+  const bg: Background = {
+    agents: of('subagent'),
+    workflows: of('workflow'),
+    shells: of('shell'),
+    monitors: of('monitor'),
+    other: tasks.filter(t => !['subagent', 'workflow', 'shell', 'monitor'].includes(t.type)).length,
+    wakes: crons.length,
+  }
   const first = tasks[0]
   const detail = first
     ? (text(first.description) ?? text(first.name) ?? text(first.agent_type) ?? text(first.command))
     : text(crons[0]?.prompt)
-  return { detail, tasks: tasks.length + crons.length }
+  return { detail, tasks: tasks.length + crons.length, bg }
 }
 
 // A subagent's turn started or ended: the count changes only then.

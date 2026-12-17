@@ -41,14 +41,22 @@ test('a turn that leaves a background task waits for it', async ($, on) => {
     background_tasks: [
       { id: 'b0', type: 'shell', status: 'completed', description: 'Lint', command: 'lint' },
       { id: 'b1', type: 'shell', status: 'running', description: 'Run the tests', command: 'make test' },
+      { id: 'b2', type: 'subagent', status: 'running', description: 'Review', agent_type: 'general-purpose' },
+      { id: 'b3', type: 'subagent', status: 'running', description: 'Explore', agent_type: 'Explore' },
+      { id: 'b4', type: 'workflow', status: 'running', description: 'Build', name: 'build' },
     ],
     session_crons: [],
   })
-  expect(state()).toMatchObject({ state: 'pending', detail: 'Run the tests', tasks: 1 })
+  expect(state()).toMatchObject({
+    state: 'pending',
+    detail: 'Run the tests',
+    tasks: 4,
+    bg: { agents: 2, workflows: 1, shells: 1, monitors: 0, other: 0, wakes: 0 },
+  })
 
   // The task's notification starts the next turn.
   await $.turn.start({ text: '', turnId: 't2' })
-  expect(state()).toMatchObject({ state: 'working', tasks: 0 })
+  expect(state()).toMatchObject({ state: 'working', tasks: 0, bg: null })
 })
 
 test('the Stop event may come before the end of the turn', async ($, on) => {

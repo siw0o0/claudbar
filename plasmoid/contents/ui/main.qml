@@ -359,11 +359,19 @@ PlasmoidItem {
         var team = s.agents > 0 ? " · " + T.tr("%1 agents", s.agents) : "";
         if (s.state === "working") return T.tr("working") + " · " + span(now - s.since) + team + doing;
         // The turn is over and a background task or a scheduled wake-up will start the next one.
-        if (s.state === "pending") return T.tr("waiting for a task") + " · " + span(now - s.since)
-            + (s.detail ? " · " + s.detail : "") + (s.tasks > 1 ? " +" + (s.tasks - 1) : "");
+        if (s.state === "pending") return (backgroundText(s) || T.tr("waiting for a task")) + " · " + span(now - s.since)
+            + (s.detail ? " · " + s.detail : "") + (s.tasks > 1 && !s.bg ? " +" + (s.tasks - 1) : "");
         if (s.state === "failed") return T.tr("failed") + " · " + ago(now - s.since);
         if (s.read) return T.tr("question read") + " · " + ago(now - s.since);
         return T.tr("done") + " · " + ago(now - s.since);
+    }
+    // What a pending session waits for, by kind: "in the background: 2 agents, 1 workflow".
+    function backgroundText(s) {
+        var b = s.bg;
+        if (!b) return "";
+        var parts = [["agents", "agent"], ["workflows", "workflow"], ["shells", "command"], ["monitors", "monitor"],
+                     ["other", "task"], ["wakes", "wake"]].filter(p => b[p[0]] > 0).map(p => T.count(b[p[0]], p[1]));
+        return parts.length ? T.tr("in the background: %1", parts.join(", ")) : "";
     }
     // mcp__server__tool → tool
     function shortTool(name) { return name.startsWith("mcp__") ? name.split("__").pop() : name; }
