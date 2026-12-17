@@ -22,8 +22,10 @@ type Session = {
   // Rewritten every minute while the session is not idle: a process that died without an end
   // event stops beating, and the widget drops it.
   beat: number
-  // Subagents running now.
+  // Subagents running now, a workflow's left out.
   agents: number
+  // Agents of the session's workflow runs working now.
+  wfAgents?: number
   // Background tasks and wake-ups a pending session waits for.
   tasks: number
   // The same, by kind, for the widget to say what runs instead of "waiting for a task".
@@ -51,8 +53,11 @@ let asking = false
 // What the turn left running when it stopped: its description and how many there are.
 let held: { detail: string | null; tasks: number; bg: Background } | null = null
 
-// Subagents with a turn in progress.
+// Subagents with a turn in progress, a workflow's agents included.
 const agents = new Set<string>()
+
+// The agents workflow runs started: `$.agent.list()` names none of them, so they are known from their spawn.
+const workflowAgents = new Set<string>()
 
 let beat: Timer | null = null
 
@@ -227,7 +232,9 @@ const leftRunning = (e: Stopped) => {
 
 // A subagent's turn started or ended: the count changes only then.
 const count = async ($: EngineInterface) => {
-  if (session && session.agents !== agents.size) await mark($, { agents: agents.size })
+  const wf = [...agents].filter(id => workflowAgents.has(id)).length
+  if (session && (session.agents !== agents.size - wf || (session.wfAgents ?? 0) !== wf))
+    await mark($, { agents: agents.size - wf, wfAgents: wf })
 }
 
 const measure = async ($: EngineInterface) => {
@@ -268,17 +275,28 @@ export const register: Register = on => {
       // Subagents of the turn before that never reported an end: start counting from those running.
       try {
         const running = new Set((await $.agent.list()).filter(a => a.status === 'running').map(a => a.id))
-        for (const id of agents) if (!running.has(id)) agents.delete(id)
+        for (const id of agents) if (!running.has(id) && !workflowAgents.has(id)) agents.delete(id)
       } catch {
-        agents.clear()
+        for (const id of agents) if (!workflowAgents.has(id)) agents.delete(id)
       }
       speed = { tokens: 0, streamMs: 0, wallMs: 0 }
-      await mark($, { state: 'working', tool: null, agents: agents.size })
+      const wf = [...agents].filter(id => workflowAgents.has(id)).length
+      await mark($, { state: 'working', tool: null, agents: agents.size - wf, wfAgents: wf })
     } else {
       agents.add(e.agentId)
       await count($)
     }
     return next(e)
+  })
+
+  // A workflow's agent: remember it, so its turns count as the workflow's. Its turn may start first.
+  on('agent.spawn', async ($, e, next) => {
+    const spawned = await next(e)
+    if (e.workflow && 'agentId' in spawned && spawned.agentId) {
+      workflowAgents.add(spawned.agentId)
+      await count($)
+    }
+    return spawned
   })
 
   // Each request of the main loop: time its stream and take its output tokens from the stop chunk.
@@ -317,6 +335,7 @@ export const register: Register = on => {
       else await mark($, { state: 'idle', tool: null })
     } else {
       agents.delete(e.agentId)
+      workflowAgents.delete(e.agentId)
       await count($)
     }
     return done
@@ -328,6 +347,12 @@ export const register: Register = on => {
     // Only the main loop's stop decides the session's state.
     if ((e as { agent_id?: string }).agent_id) return next(e)
     held = leftRunning(e)
+    // No workflow left running: its agents that never reported an end are gone with it.
+    if (!held?.bg.workflows && workflowAgents.size) {
+      for (const id of workflowAgents) agents.delete(id)
+      workflowAgents.clear()
+      await count($)
+    }
     if (held && session?.state === 'idle') await mark($, { state: 'pending', tool: null, ...held })
     return next(e)
   })

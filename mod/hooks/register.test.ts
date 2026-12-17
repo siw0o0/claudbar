@@ -167,3 +167,35 @@ test('output speed counts only the time the model spends streaming, summed over 
   for await (const _ of $.turn.step({ turnId: 't2', index: 0, model: 'claude-test', messageCount: 1 })) void _
   expect(state()).toMatchObject({ tps: 50, tpsTokens: 50 })
 })
+
+test("a workflow's agents are counted apart from subagents, while the workflow runs", async ($, on) => {
+  const state = engine(on)
+  let n = 0
+  on('agent.spawn', () => ({ model: 'claude-test', agentId: `w${++n}` }))
+  const spawn = (agentIndex: number) =>
+    $.agent.spawn({ tool_use_id: 'call1', prompt: 'review', description: '', workflow: { runId: 'wf_1', agentIndex } } as never)
+  await $.turn.start({ text: 'run the workflow', turnId: 't1' })
+  // The agent's turn may start before its spawn settles.
+  await $.turn.start({ text: 'review', turnId: 'a', agentId: 'w1' })
+  await spawn(1)
+  await spawn(2)
+  await $.turn.start({ text: 'review', turnId: 'b', agentId: 'w2' })
+  await $.turn.start({ text: 'explore', turnId: 's', agentId: 'sub1' })
+  expect(state()).toMatchObject({ agents: 1, wfAgents: 2 })
+
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: 'Started.', durationMs: 0, isAborted: false })
+  const running = { type: 'workflow', status: 'running', description: 'Review', name: 'review' }
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'b1', ...running }], session_crons: [] })
+  expect(state()).toMatchObject({ state: 'pending', bg: { workflows: 1 }, wfAgents: 2 })
+
+  // A new main turn keeps the workflow's agents, which the agent list does not name.
+  await $.turn.start({ text: '', turnId: 't2' })
+  expect(state()).toMatchObject({ wfAgents: 2 })
+  await $.turn.complete({ turnId: 'a', agentId: 'w1', reason: 'answer', answer: '', durationMs: 0, isAborted: false })
+  expect(state()).toMatchObject({ wfAgents: 1 })
+
+  // The workflow is over: an agent that never reported its end goes with it.
+  await $.turn.complete({ turnId: 't2', reason: 'answer', answer: 'Done.', durationMs: 0, isAborted: false })
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] })
+  expect(state()).toMatchObject({ state: 'idle', wfAgents: 0 })
+})

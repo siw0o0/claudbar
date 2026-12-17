@@ -356,7 +356,8 @@ PlasmoidItem {
         var doing = s.tool ? " · " + shortTool(s.tool) + (s.detail ? ": " + s.detail : "") : "";
         if (s.state === "waiting") return s.tool && s.tool !== "AskUserQuestion" && s.tool !== "ExitPlanMode"
             ? T.tr("waiting for approval") + doing : T.tr("waiting for you");
-        var team = s.agents > 0 ? " · " + T.tr("%1 agents", s.agents) : "";
+        var team = (s.agents > 0 ? " · " + T.tr("%1 agents", s.agents) : "")
+            + (s.wfAgents > 0 ? " · " + T.tr("workflow: %1", T.count(s.wfAgents, "agent")) : "");
         if (s.state === "working") return T.tr("working") + " · " + span(now - s.since) + team + doing;
         // The turn is over and a background task or a scheduled wake-up will start the next one.
         if (s.state === "pending") return (backgroundText(s) || T.tr("waiting for a task")) + " · " + span(now - s.since)
@@ -370,7 +371,8 @@ PlasmoidItem {
         var b = s.bg;
         if (!b) return "";
         var parts = [["agents", "agent"], ["workflows", "workflow"], ["shells", "command"], ["monitors", "monitor"],
-                     ["other", "task"], ["wakes", "wake"]].filter(p => b[p[0]] > 0).map(p => T.count(b[p[0]], p[1]));
+                     ["other", "task"], ["wakes", "wake"]].filter(p => b[p[0]] > 0).map(p => T.count(b[p[0]], p[1])
+                     + (p[0] === "workflows" && s.wfAgents > 0 ? " (" + T.count(s.wfAgents, "agent") + ")" : ""));
         return parts.length ? T.tr("in the background: %1", parts.join(", ")) : "";
     }
     // mcp__server__tool → tool

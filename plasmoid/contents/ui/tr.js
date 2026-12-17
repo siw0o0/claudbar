@@ -17,6 +17,7 @@ var catalogs = {
         "failed": "błąd",
         "%1 agents": "agenci: %1",
         "in the background: %1": "w tle: %1",
+        "workflow: %1": "workflow: %1",
         "Compact by itself on a small screen": "Sam przechodzi w kompaktowy na małym ekranie",
         "Cost": "Koszt",
         "Show what the session would cost on the API": "Pokazuj, ile sesja kosztowałaby w API",
