@@ -556,6 +556,13 @@ PlasmoidItem {
                     color: root.lead && root.lead.state === "waiting" ? root.warn : root.lead && root.lead.state === "failed" ? root.alert : root.dim
                     opacity: root.lead && (root.lead.state === "waiting" || root.lead.state === "failed") || root.claude || root.tiles ? 1 : 0.65
                 }
+                // Output speed of the current or last turn: tokens over the time from each request to its last token.
+                PanelDim {
+                    visible: !!root.lead && root.lead.tpsWall > 0
+                    Layout.minimumWidth: implicitWidth
+                    text: visible ? "· " + root.lead.tpsWall + " tok/s" : ""
+                    opacity: root.claude || root.tiles ? 1 : 0.65
+                }
             }
             // Meters keep their natural width; the bar is never narrower than they need.
             RowLayout {

@@ -28,6 +28,13 @@ type Session = {
   tasks: number
   context: number | null
   cost: number | null
+  // Output speed of the current (or last) main-loop turn, in tokens per second, tool runs left out.
+  // `tpsWall`: output tokens over the time from sending each request to the end of its response,
+  // the widget's figure. `tps`: over the time from the first streamed piece only; hidden thinking
+  // counts in the tokens but streams nothing, so this one reads high. Null until measured.
+  tps?: number | null
+  tpsWall?: number | null
+  tpsTokens?: number | null
 }
 
 // Reset on a module reload; the next event fills it in again.
@@ -44,6 +51,9 @@ let held: { detail: string | null; tasks: number } | null = null
 const agents = new Set<string>()
 
 let beat: Timer | null = null
+
+// The main-loop turn's responses so far: output tokens, ms spent streaming, ms from each send.
+let speed = { tokens: 0, streamMs: 0, wallMs: 0 }
 
 // Tools that stop the turn until the user answers.
 const questions = new Set(['AskUserQuestion', 'ExitPlanMode'])
@@ -249,12 +259,39 @@ export const register: Register = on => {
       } catch {
         agents.clear()
       }
+      speed = { tokens: 0, streamMs: 0, wallMs: 0 }
       await mark($, { state: 'working', tool: null, agents: agents.size })
     } else {
       agents.add(e.agentId)
       await count($)
     }
     return next(e)
+  })
+
+  // Each request of the main loop: time its stream and take its output tokens from the stop chunk.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined) return yield* next(e)
+    const sent = await $.clock.now()
+    let first: number | null = null
+    let ended: number | null = null
+    let out: number | null = null
+    for await (const chunk of next(e)) {
+      if (chunk.kind === 'stop') {
+        ended = await $.clock.now()
+        out = chunk.usage?.output_tokens ?? null
+      } else if (first === null && chunk.kind !== 'engine') first = await $.clock.now()
+      yield chunk
+    }
+    if (out && first !== null && ended !== null && ended > first) {
+      speed.tokens += out
+      speed.streamMs += ended - first
+      speed.wallMs += ended - sent
+      await mark($, {
+        tps: Math.round((speed.tokens * 1000) / speed.streamMs),
+        tpsWall: Math.round((speed.tokens * 1000) / speed.wallMs),
+        tpsTokens: speed.tokens,
+      })
+    }
   })
 
   on('turn.complete', async ($, e, next) => {

@@ -9,7 +9,7 @@ const FILE = `/home/test/.cache/claudbar/sessions/${ID}.json`
 
 const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = []) => {
   const files = new Map<string, string>()
-  mock.clock(on)
+  const clock = mock.clock(on)
   on('env.get', () => ({ value: '/home/test' }))
   on('fs.write', (_, e) => (files.set(e.path, e.text), { value: undefined }))
   on('fs.read', (_, e) => {
@@ -26,7 +26,7 @@ const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsA
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('classic.Stop', () => ({}))
   const state = () => JSON.parse(files.get(FILE) ?? '{}')
-  return Object.assign(state, { files })
+  return Object.assign(state, { files, clock })
 }
 
 test('a turn that leaves a background task waits for it', async ($, on) => {
@@ -123,4 +123,39 @@ test('a reading after a reset without a reset time replaces the old window', asy
   await measure([{ kind: 'seven_day', percentUsed: 60, resetsAt: '2099-01-07T12:00:00.000Z' }])
   await measure([{ kind: 'seven_day', percentUsed: 0 }])
   expect(JSON.parse(files.get(path) ?? '{}').limits).toEqual([{ kind: 'seven_day', percent: 0, resetsAt: null }])
+})
+
+test('output speed counts only the time the model spends streaming, summed over the turn', async ($, on) => {
+  const state = engine(on)
+  // Each response: 2 s until its first piece, then `ms` streaming `tokens` output tokens.
+  const steps = [
+    { tokens: 100, ms: 1000 },
+    { tokens: 300, ms: 3000 },
+  ]
+  on('turn.step', async function* (_, e) {
+    const { tokens, ms } = steps[e.index]!
+    await state.clock.advance(2000)
+    yield { kind: 'text', index: 0, text: 'Hi' }
+    await state.clock.advance(ms)
+    const usage = { model: 'claude-test', input_tokens: 1, output_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    yield { kind: 'stop', stopReason: 'end_turn', usage }
+    return { turnId: e.turnId, index: e.index, answer: 'Hi', toolUses: [], stopReason: 'end_turn', usage }
+  })
+  const step = async (index: number) => {
+    for await (const _ of $.turn.step({ turnId: 't1', index, model: 'claude-test', messageCount: 1 })) void _
+  }
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await step(0)
+  expect(state()).toMatchObject({ tps: 100, tpsWall: 33, tpsTokens: 100 })
+  await step(1)
+  expect(state()).toMatchObject({ tps: 100, tpsWall: 50, tpsTokens: 400 })
+  // A subagent's responses leave the main loop's figure alone.
+  await $.turn.start({ text: 'look', turnId: 's1', agentId: 'a1' })
+  for await (const _ of $.turn.step({ turnId: 's1', index: 0, model: 'claude-test', messageCount: 1, agentId: 'a1' })) void _
+  expect(state().tpsTokens).toBe(400)
+  // The next turn starts counting again.
+  await $.turn.start({ text: 'again', turnId: 't2' })
+  steps[0] = { tokens: 50, ms: 1000 }
+  for await (const _ of $.turn.step({ turnId: 't2', index: 0, model: 'claude-test', messageCount: 1 })) void _
+  expect(state()).toMatchObject({ tps: 50, tpsTokens: 50 })
 })
