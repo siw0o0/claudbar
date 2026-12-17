@@ -12,7 +12,7 @@
     <entry name="compact" type="Bool">
       <default>false</default>
     </entry>
-    <!-- Tiles look: every part of the bar is its own coloured tile (session, context, limits, cost). -->
+    <!-- Tiles look: one graphite island of joined segments (folder and terminal buttons, session, context, limits, cost). -->
     <entry name="tiles" type="Bool">
       <default>false</default>
     </entry>

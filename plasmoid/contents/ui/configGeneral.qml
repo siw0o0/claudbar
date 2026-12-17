@@ -49,7 +49,7 @@ KCM.SimpleKCM {
         }
         QQC2.CheckBox {
             id: tiles
-            text: T.tr("Tiles: session, context, limits and cost as coloured tiles")
+            text: T.tr("Tiles: one graphite island of joined segments, with folder and terminal buttons")
         }
     }
 }

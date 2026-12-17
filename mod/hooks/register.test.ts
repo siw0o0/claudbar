@@ -32,7 +32,7 @@ const engine = (on: On, rateLimits: { kind: string; percentUsed: number; resetsA
 test('a turn that leaves a background task waits for it', async ($, on) => {
   const state = engine(on)
   await $.turn.start({ text: 'run the tests', turnId: 't1' })
-  expect(state().state).toBe('working')
+  expect(state()).toMatchObject({ state: 'working', project: 'project', cwd: '/work/project' })
 
   await $.turn.complete({ turnId: 't1', reason: 'answer', answer: 'Started the tests.', durationMs: 0, isAborted: false })
   expect(state().state).toBe('idle')

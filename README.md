@@ -65,7 +65,7 @@ Right-click the widget and choose *Configure Claudbar…*
 - **Compact**: percentages only, without the bars. On a small screen (a laptop's) the bar turns compact and narrower by itself; this can be turned off.
 - **Cost**: show or hide the session's API-equivalent cost.
 - **Notifications**: notify when a session waits for you or fails.
-- **Look**: the Claude style (on by default) with a warm dark bar and list, sparks, serif session names and clay and kraft accents. Turned off, Claudbar follows your Plasma theme and shows plain blue, orange and green dots. The Tiles option puts each part of the bar on its own coloured tile (navy session, lavender context, plum and crimson limits, lime cost) in normal-size text, to match the Tiles theme of the Wydma desktop widget.
+- **Look**: the Claude style (on by default) with a warm dark bar and list, sparks, serif session names and clay and kraft accents. Turned off, Claudbar follows your Plasma theme and shows plain blue, orange and green dots. The Tiles option draws the bar as one graphite island of joined segments in normal-size text: buttons that open the current session's folder in the file manager or a Konsole there, the session, context, limits and cost, with colour only in the numbers.
 
 Session names come from the conversation's title (its first words on the bar, all of it in the list), or the project folder until there is a title.
 

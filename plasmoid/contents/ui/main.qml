@@ -108,15 +108,15 @@ PlasmoidItem {
     readonly property color warn: claude ? "#e8a33d" : "#e8913a"
     readonly property color alert: "#e05a4f"
     function level(p, base) { return p >= 95 ? alert : p >= 80 ? warn : base; }
-    // Tiles style: each part of the bar is its own coloured tile, in the colours of the Wydma
-    // desktop widget's Tiles theme (navy session, lavender context, plum and crimson limits, lime cost).
+    // Tiles style: one graphite island of joined segments (folder and terminal buttons, the session,
+    // context, limits, cost) in the panel's own tile colour; colour only in the numbers.
     readonly property bool tiles: Plasmoid.configuration.tiles
     readonly property var pills: ({
-        session: { bg: "#141a3c", hover: "#222a55", ink: "#f6eedc", dim: "#aab1d2", accent: "#f1e2b8", light: false },
-        context: { bg: "#dad1fb", ink: "#21184f", dim: "#574b8c", accent: "#33269a", light: true },
-        five_hour: { bg: "#4a1352", ink: "#ffffff", dim: "#e2b8e0", accent: "#f59bc6", light: false },
-        seven_day: { bg: "#b51e50", ink: "#ffffff", dim: "#f8c6d2", accent: "#ffd99c", light: false },
-        cost: { bg: "#e4f45e", ink: "#1b1d0c", dim: "#55601a", accent: "#1b1d0c", light: true }
+        session: { bg: "#332d28", hover: "#3d3630", wait: "#4a3820", ink: "#efe9df", dim: "#a39b8f", accent: "#d97757", light: false },
+        context: { bg: "#2b2824", ink: "#efe9df", dim: "#9a948a", accent: "#a99be0", light: false },
+        five_hour: { bg: "#2b2824", ink: "#e8a184", dim: "#9a948a", accent: "#d97757", light: false },
+        seven_day: { bg: "#2b2824", ink: "#dcbc84", dim: "#9a948a", accent: "#c9a46a", light: false },
+        cost: { bg: "#2b2824", ink: "#efe9df", dim: "#9a948a", accent: "#b8c98a", light: false }
     })
 
     preferredRepresentation: compactRepresentation
@@ -291,6 +291,13 @@ PlasmoidItem {
     // If the opener never answers, the panel is not left waiting for it.
     Timer { interval: 5000; running: root.fromPanel !== ""; onTriggered: root.fromPanel = "" }
     readonly property string openScript: Qt.resolvedUrl("../code/open.py").toString().replace("file://", "")
+    // The tiles' folder and terminal buttons: the session's folder in the file manager, or a
+    // Konsole there.
+    function openPlace(s, what) {
+        if (!s || !s.cwd || s.cwd.indexOf("'") >= 0) return;
+        if (what === "folder") { Qt.openUrlExternally("file://" + s.cwd); return; }
+        launcher.connectSource("setsid konsole --workdir '" + s.cwd + "' >/dev/null 2>&1 & true");
+    }
     function openChat(id, panel) {
         if (!/^[0-9a-f-]{36}$/.test(id || "")) return false;
         var unless = panel && claudeInFront() ? " --unless-shown" : "";
@@ -400,10 +407,17 @@ PlasmoidItem {
     component PanelLabel: Label { color: root.ink; font.pointSize: root.tiles ? Kirigami.Theme.defaultFont.pointSize : Kirigami.Theme.smallFont.pointSize }
     component PanelDim: Label { color: root.dim; opacity: root.claude || root.tiles ? 1 : 0.65; font.pointSize: root.tiles ? Kirigami.Theme.defaultFont.pointSize : Kirigami.Theme.smallFont.pointSize }
     component Divider: Rectangle { visible: !root.tiles; width: 1; Layout.preferredHeight: 18; color: root.claude ? "#4a4740" : Kirigami.Theme.textColor; opacity: root.claude ? 1 : 0.18 }
-    // A tile behind a part of the bar, inset from the panel's edges.
-    component Tile: Rectangle {
+    // A segment of the tiles island behind a part of the bar, inset from the panel's edges: the
+    // island's two ends are round, the joins between segments nearly square.
+    component Tile: Item {
+        id: seg
+        property color color
+        property bool roundLeft: false
+        property bool roundRight: false
         anchors.fill: parent; anchors.topMargin: 6; anchors.bottomMargin: 6
-        radius: 12
+        Rectangle { anchors.fill: parent; radius: 11; color: seg.color }
+        Rectangle { visible: !seg.roundLeft; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: parent.width / 2; radius: 3; color: seg.color }
+        Rectangle { visible: !seg.roundRight; anchors { right: parent.right; top: parent.top; bottom: parent.bottom } width: parent.width / 2; radius: 3; color: seg.color }
     }
     component Meter: Item {
         id: meter
@@ -413,12 +427,13 @@ PlasmoidItem {
         property color tint: root.sky
         // Which tile colours it takes in the tiles style.
         property string pill: "context"
+        property bool last: false
         readonly property var pc: root.pills[pill] || root.pills.context
-        readonly property color hot: pc.light ? "#b45f00" : "#ffd27a"
+        readonly property color hot: pc.light ? "#b45f00" : "#ffb454"
         implicitWidth: inner.implicitWidth + (root.tiles ? 26 : 0)
         implicitHeight: inner.implicitHeight
         Layout.fillHeight: root.tiles
-        Tile { visible: root.tiles; color: meter.pc.bg }
+        Tile { visible: root.tiles; color: meter.pc.bg; roundRight: meter.last }
         RowLayout {
             id: inner
             anchors.centerIn: parent
@@ -465,17 +480,18 @@ PlasmoidItem {
         onClicked: root.activate()
         Binding { target: root; property: "minBar"; value: gauges.implicitWidth + marks.implicitWidth + Kirigami.Units.gridUnit * 11 + compact.pad * 2 + Kirigami.Units.largeSpacing }
 
-        // Tiles: the session part is a navy tile; the meters draw their own.
-        Rectangle {
+        // Tiles: the session's segment of the island, amber while it waits for you; the buttons
+        // and meters draw their own.
+        Item {
             visible: root.tiles && root.running
             x: row.x + sessionPart.x - 12
             width: sessionPart.width + 24
             anchors.top: parent.top; anchors.bottom: parent.bottom
-            anchors.topMargin: 6; anchors.bottomMargin: 6
-            radius: 12
-            color: compact.containsMouse ? root.pills.session.hover : root.pills.session.bg
-            border.width: root.lead && root.lead.state === "waiting" ? 2 : 0
-            border.color: root.warn
+            Tile {
+                roundLeft: !tools.visible
+                color: root.lead && root.lead.state === "waiting" ? root.pills.session.wait
+                    : compact.containsMouse ? root.pills.session.hover : root.pills.session.bg
+            }
         }
         Rectangle {
             visible: !root.tiles
@@ -492,14 +508,46 @@ PlasmoidItem {
         RowLayout {
             id: row
             anchors.fill: parent
-            anchors.leftMargin: compact.pad + (root.tiles ? 6 : 0); anchors.rightMargin: root.tiles ? 2 : compact.pad
-            spacing: root.tiles ? 30 : Kirigami.Units.largeSpacing
+            anchors.leftMargin: root.tiles ? 0 : compact.pad; anchors.rightMargin: root.tiles ? 0 : compact.pad
+            spacing: root.tiles ? 2 : Kirigami.Units.largeSpacing
             visible: root.running
             clip: true
+
+            // Tiles: the island starts with two square buttons for the current session's folder,
+            // one opening it in the file manager, the other a terminal there.
+            RowLayout {
+                id: tools
+                visible: root.tiles && !!root.lead && !!root.lead.cwd
+                Layout.fillHeight: true
+                spacing: 2
+                Repeater {
+                    model: [{ icon: "folder", tip: T.tr("Open the folder"), act: "folder" }, { icon: "utilities-terminal", tip: T.tr("Open a terminal here"), act: "terminal" }]
+                    delegate: MouseArea {
+                        id: tool
+                        required property var modelData
+                        required property int index
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: height - 12
+                        hoverEnabled: true
+                        onClicked: root.openPlace(root.lead, modelData.act)
+                        Tile { roundLeft: tool.index === 0; color: tool.containsMouse ? root.pills.session.hover : root.pills.context.bg }
+                        Kirigami.Icon {
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.smallMedium; height: width
+                            source: tool.modelData.icon
+                            color: root.pills.session.dim
+                            isMask: true
+                        }
+                        PlasmaComponents3.ToolTip { text: tool.modelData.tip + (root.lead ? "\n" + root.lead.cwd : "") }
+                    }
+                }
+            }
 
             // The session part takes what is left and shortens its text; the meters keep their place on the right.
             RowLayout {
                 id: sessionPart
+                Layout.leftMargin: root.tiles ? 12 : 0
+                Layout.rightMargin: root.tiles ? 12 : 0
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: Kirigami.Units.smallSpacing
@@ -578,7 +626,7 @@ PlasmoidItem {
             RowLayout {
                 id: gauges
                 Layout.fillHeight: root.tiles
-                spacing: root.tiles ? 6 : Kirigami.Units.largeSpacing
+                spacing: root.tiles ? 2 : Kirigami.Units.largeSpacing
                 Divider { opacity: !!root.lead && root.lead.context !== null ? 0.18 : 0 }
                 Meter { opacity: !!root.lead && root.lead.context !== null ? 1 : 0; name: T.tr("Context"); value: root.lead ? root.lead.context || 0 : 0; tint: root.dusk; pill: "context" }
                 Repeater {
@@ -587,9 +635,9 @@ PlasmoidItem {
                         required property int index
                         readonly property var item: root.limits[index] || ({})
                         Layout.fillHeight: root.tiles
-                        spacing: root.tiles ? 6 : Kirigami.Units.largeSpacing
+                        spacing: root.tiles ? 2 : Kirigami.Units.largeSpacing
                         Divider {}
-                        Meter { name: root.limitName(item.kind || ""); value: item.percent || 0; extra: root.resetIn(item); tint: item.kind === "seven_day" ? root.sage : root.sky; pill: item.kind === "seven_day" ? "seven_day" : "five_hour" }
+                        Meter { name: root.limitName(item.kind || ""); value: item.percent || 0; extra: root.resetIn(item); tint: item.kind === "seven_day" ? root.sage : root.sky; pill: item.kind === "seven_day" ? "seven_day" : "five_hour"; last: !root.showCost && index === root.limits.length - 1 }
                     }
                 }
                 // Cost is priced as on the API; the panel shows the current session, the popup the total.
@@ -600,7 +648,7 @@ PlasmoidItem {
                     Layout.fillHeight: true
                     Layout.preferredWidth: Kirigami.Units.gridUnit * (root.tiles ? 4 : 3.2)
                     implicitHeight: costText.implicitHeight
-                    Tile { visible: root.tiles; color: root.pills.cost.bg }
+                    Tile { visible: root.tiles; color: root.pills.cost.bg; roundRight: true }
                     PanelLabel {
                         id: costText
                         anchors.verticalCenter: parent.verticalCenter
@@ -643,7 +691,7 @@ PlasmoidItem {
             id: list
             // Pinned to the top at its own height, so spare room never stretches the rows apart.
             anchors { left: parent.left; right: parent.right; top: parent.top }
-            spacing: root.tiles ? 6 : Kirigami.Units.smallSpacing
+            spacing: root.tiles ? 2 : Kirigami.Units.smallSpacing
 
             PlasmaComponents3.Label {
                 visible: root.listed.length === 0
@@ -665,13 +713,13 @@ PlasmoidItem {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.openChat(item.id)
 
-                    // Tiles: every session is a navy tile; the current one lighter, a pinned one outlined.
+                    // Tiles: graphite rows joined into one block; the current one lighter, a pinned one outlined.
                     Rectangle {
                         anchors.fill: parent
                         visible: root.tiles
-                        radius: 12
-                        color: entry.current ? "#2b3670" : entry.containsMouse ? root.pills.session.hover : root.pills.session.bg
-                        border.width: entry.pinned ? 2 : 0
+                        radius: 6
+                        color: entry.current ? root.pills.session.bg : entry.containsMouse ? root.pills.session.hover : root.pills.context.bg
+                        border.width: entry.pinned ? 1.5 : 0
                         border.color: root.pills.session.accent
                     }
                     Rectangle {
@@ -735,8 +783,8 @@ PlasmoidItem {
                         Bar {
                             Layout.preferredWidth: entry.unit * 2.2
                             value: entry.item.context || 0
-                            color: root.tiles ? ((entry.item.context || 0) >= 80 ? "#ffd27a" : root.pills.context.bg) : root.level(entry.item.context || 0, root.dusk)
-                            track: root.tiles ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.14)
+                            color: root.tiles ? ((entry.item.context || 0) >= 80 ? "#ffb454" : root.pills.context.accent) : root.level(entry.item.context || 0, root.dusk)
+                            track: root.tiles ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.14)
                             implicitHeight: root.tiles ? 8 : 6
                             opacity: entry.item.context === null ? 0 : 1
                         }
@@ -746,7 +794,7 @@ PlasmoidItem {
                             text: entry.item.context === null || entry.item.context === undefined ? "" : entry.item.context + "%"
                             font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
                             font.bold: root.tiles
-                            color: root.tiles ? root.pills.context.bg : root.claude ? root.level(entry.item.context || 0, root.dusk) : Kirigami.Theme.textColor
+                            color: root.tiles ? root.pills.context.ink : root.claude ? root.level(entry.item.context || 0, root.dusk) : Kirigami.Theme.textColor
                         }
                         PlasmaComponents3.Label {
                             visible: root.showCost
@@ -755,7 +803,7 @@ PlasmoidItem {
                             text: entry.item.cost ? root.usd(entry.item.cost) : ""
                             font.pointSize: root.tiles ? popup.big : Kirigami.Theme.smallFont.pointSize
                             font.bold: root.tiles
-                            color: root.tiles ? root.pills.cost.bg : root.claude ? root.sage : Kirigami.Theme.textColor
+                            color: root.tiles ? root.pills.cost.ink : root.claude ? root.sage : Kirigami.Theme.textColor
                             opacity: root.claude || root.tiles ? 1 : 0.8
                         }
                         // Buttons stay in the layout and only fade in, so the row keeps its width.
@@ -789,10 +837,9 @@ PlasmoidItem {
             GridLayout {
                 visible: root.tiles && root.limits.length > 0
                 Layout.fillWidth: true
-                Layout.topMargin: 4
                 columns: 2
-                columnSpacing: 6
-                rowSpacing: 6
+                columnSpacing: 2
+                rowSpacing: 2
                 Repeater {
                     model: root.tiles ? root.limits.slice().sort((a, b) => (a.kind === "five_hour" ? 0 : 1) - (b.kind === "five_hour" ? 0 : 1)) : []
                     delegate: Rectangle {
@@ -805,7 +852,7 @@ PlasmoidItem {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         implicitHeight: tileCol.implicitHeight + 24
-                        radius: 14
+                        radius: 6
                         color: pc.bg
                         ColumnLayout {
                             id: tileCol
@@ -819,7 +866,7 @@ PlasmoidItem {
                             }
                             PlasmaComponents3.Label {
                                 text: Math.round(limitTile.pct) + "%"
-                                color: limitTile.pct >= 80 ? "#ffd27a" : limitTile.pc.ink
+                                color: limitTile.pct >= 80 ? "#ffb454" : limitTile.pc.ink
                                 font.pointSize: popup.big * 2.1; font.bold: true
                             }
                             Item {
@@ -829,8 +876,8 @@ PlasmoidItem {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width; height: 8
                                     value: limitTile.pct
-                                    color: limitTile.pct >= 80 ? "#ffd27a" : limitTile.pc.accent
-                                    track: Qt.rgba(1, 1, 1, 0.2)
+                                    color: limitTile.pct >= 80 ? "#ffb454" : limitTile.pc.accent
+                                    track: Qt.rgba(1, 1, 1, 0.12)
                                 }
                                 Rectangle {
                                     visible: limitTile.elapsed >= 0

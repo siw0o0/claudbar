@@ -17,6 +17,8 @@ var catalogs = {
         "failed": "błąd",
         "%1 agents": "agenci: %1",
         "in the background: %1": "w tle: %1",
+        "Open the folder": "Otwórz folder",
+        "Open a terminal here": "Otwórz tu terminal",
         "workflow: %1": "workflow: %1",
         "Compact by itself on a small screen": "Sam przechodzi w kompaktowy na małym ekranie",
         "Cost": "Koszt",
@@ -41,7 +43,7 @@ var catalogs = {
         "Compact": "Kompaktowy",
         "Look": "Wygląd",
         "Claude style: warm colours and a spark per session": "Styl Claude: ciepłe kolory i iskierka dla każdej sesji",
-        "Tiles: session, context, limits and cost as coloured tiles": "Kafle: sesja, kontekst, limity i koszt jako kolorowe kafelki"
+        "Tiles: one graphite island of joined segments, with folder and terminal buttons": "Kafle: jedna grafitowa wyspa zespolonych segmentów, z przyciskami folderu i terminala"
     }
 };
 

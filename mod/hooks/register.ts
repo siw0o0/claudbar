@@ -11,6 +11,8 @@ type State = 'idle' | 'working' | 'waiting' | 'pending' | 'failed' | 'ended'
 type Session = {
   id: string
   project: string
+  // The session's working folder, for the widget's folder and terminal buttons.
+  cwd?: string
   title: string | null
   model: string
   state: State
@@ -131,7 +133,7 @@ const base = async ($: EngineInterface): Promise<Session> => {
     const saved = JSON.parse(await $.fs.read(await fileOf($, id))) as Session
     const fresh = now - (saved.beat ?? saved.at) < 120000 && saved.state !== 'ended'
     if (saved.id === id && (fresh || saved.state === 'idle'))
-      return (session = { ...saved, agents: 0, tasks: saved.tasks ?? 0, beat: now })
+      return (session = { ...saved, cwd, agents: 0, tasks: saved.tasks ?? 0, beat: now })
     // The conversation keeps its title across a resume, until the app sends it again.
     if (saved.id === id) restored = saved.title ?? null
   } catch {
@@ -140,6 +142,7 @@ const base = async ($: EngineInterface): Promise<Session> => {
   session = {
     id,
     project: cwd.split('/').filter(Boolean).pop() ?? cwd,
+    cwd,
     title: restored,
     model: await $.session.model(),
     state: 'idle',
