@@ -521,7 +521,7 @@ PlasmoidItem {
                 Layout.fillHeight: true
                 spacing: 2
                 Repeater {
-                    model: [{ icon: "folder", tip: T.tr("Open the folder"), act: "folder" }, { icon: "utilities-terminal", tip: T.tr("Open a terminal here"), act: "terminal" }]
+                    model: [{ icon: "folder-open-symbolic", tip: T.tr("Open the folder"), act: "folder" }, { icon: "utilities-terminal-symbolic", tip: T.tr("Open a terminal here"), act: "terminal" }]
                     delegate: MouseArea {
                         id: tool
                         required property var modelData
