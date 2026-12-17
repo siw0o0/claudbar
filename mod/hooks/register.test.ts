@@ -218,9 +218,15 @@ test('the folder buttons follow the repository of the files edited and a shell c
   await $.tool.call({ tool: 'Edit', tool_use_id: 'u2', file_path: '/work/app/src/main.ts', old_string: 'a', new_string: 'b' })
   expect(state()).toMatchObject({ cwd: '/work/app', project: 'app' })
 
-  // A shell cd into another project follows it.
-  place = '/work/lib/src'
-  await $.tool.call({ tool: 'Bash', tool_use_id: 'u3', command: 'cd /work/lib/src' })
+  // A shell cd into another project follows it, read from the command itself.
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u3', command: 'cd "/work/lib/src" && make' })
   expect(state()).toMatchObject({ cwd: '/work/lib', project: 'lib' })
+
+  // A shell sent back to the general folder keeps the project.
+  place = '/work'
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u4', command: 'ls' })
+  expect(state().cwd).toBe('/work/lib')
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u5', command: 'cd ~/notes; ls' })
+  expect(state().cwd).toBe('/home/test/notes')
   place = '/work/project'
 })

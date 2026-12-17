@@ -263,17 +263,30 @@ const repoOf = async ($: EngineInterface, dir: string) => {
   }
   return dir
 }
+// A place the session went to replaces the project unless it lies above it: a shell sent back to
+// the session's general folder keeps the project it was in.
 const follow = async ($: EngineInterface, place: string) => {
   const cwd = await repoOf($, place)
-  if (cwd && cwd !== session?.cwd) await mark($, { cwd, project: cwd.split('/').filter(Boolean).pop() ?? cwd })
+  const was = session?.cwd ?? ''
+  if (!cwd || cwd === was || was.startsWith(`${cwd}/`)) return
+  await mark($, { cwd, project: cwd.split('/').filter(Boolean).pop() ?? cwd })
+}
+// The folder a command's own `cd` goes to, absolute or under ~; a relative one is left out.
+const cdOf = (command: string, home: string) => {
+  const m = /(?:^|[;&|(]\s*)cd\s+(["']?)([~/][^\s;&|"')]*)\1/.exec(command)
+  const to = m?.[2]
+  if (!to) return null
+  return (to.startsWith('~') ? home + to.slice(1) : to).replace(/\/+$/, '') || '/'
 }
 const track = async ($: EngineInterface, e: Record<string, unknown>) => {
   try {
     const file = typeof e.file_path === 'string' ? e.file_path : typeof e.notebook_path === 'string' ? e.notebook_path : null
     if (edits.has(e.tool as string) && file?.startsWith('/')) return await follow($, file.slice(0, file.lastIndexOf('/')) || '/')
+    if (e.tool === 'Bash' && typeof e.command === 'string') {
+      const to = cdOf(e.command, (await $.env.get('HOME')) ?? '')
+      if (to) return await follow($, to)
+    }
     const now = await $.session.cwd()
-    // Measured from where the session started, so a cd made before a module reload still counts.
-    if (shellCwd === null) shellCwd = await $.session.root()
     if (now !== shellCwd) {
       shellCwd = now
       await follow($, now)
