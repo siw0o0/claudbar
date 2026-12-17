@@ -478,6 +478,21 @@ PlasmoidItem {
         Layout.fillWidth: false
         hoverEnabled: true
         onClicked: root.activate()
+        // Tiles: the menu continues the bar, so the panel's accent line under an open applet goes,
+        function hideFeedback() {
+            for (var p = compact.parent; p; p = p.parent)
+                if (p.expandedFeedback !== undefined && p.expandedFeedback) {
+                    p.expandedFeedback.visible = Qt.binding(() => !root.tiles && p.expandedFeedback.opacity > 0);
+                    // and the menu comes down over the floating panel's clear band to sit right on the bar.
+                    for (var i = 0; i < p.data.length; i++)
+                        if (p.data[i] && p.data[i].objectName === "popupWindow" && root.tiles) p.data[i].margin = -10;
+                    return true;
+                }
+            return false;
+        }
+        onParentChanged: feedbackTimer.restart()
+        Timer { id: feedbackTimer; interval: 500; repeat: true; triggeredOnStart: true; property int tries: 0
+            onTriggered: if (compact.hideFeedback() || ++tries > 10) stop() }
         Binding { target: root; property: "minBar"; value: gauges.implicitWidth + marks.implicitWidth + Kirigami.Units.gridUnit * 11 + compact.pad * 2 + Kirigami.Units.largeSpacing }
 
         // Tiles: the session's segment of the island, amber while it waits for you; the buttons
@@ -666,7 +681,9 @@ PlasmoidItem {
         id: popup
         readonly property real unit: Kirigami.Units.gridUnit
         // As wide as the bar, but not narrower than the list needs nor wider than reads well.
-        readonly property real fit: Math.max(unit * 25, Math.min(root.barWidth, unit * 44))
+        // Tiles: exactly the island's width, the painted background reaching the dialog's edges.
+        readonly property real fit: root.tiles ? root.barWidth - 2 * Kirigami.Units.largeSpacing
+            : Math.max(unit * 25, Math.min(root.barWidth, unit * 44))
         Layout.minimumWidth: fit
         Layout.maximumWidth: fit
         // Exactly as tall as the list: without the maximum the popup keeps the height it had with
@@ -678,11 +695,20 @@ PlasmoidItem {
         // cream text whatever the Plasma theme.
         Binding { target: popup.Kirigami.Theme; property: "textColor"; value: root.ink; when: root.claude || root.tiles }
         Rectangle {
+            id: sheet
             anchors.fill: parent
             anchors.margins: -Kirigami.Units.largeSpacing
             visible: root.claude || root.tiles
             color: root.tiles ? "#151412" : "#2b2a27"
             radius: root.tiles ? 16 : Kirigami.Units.cornerRadius
+            // Tiles: square on the panel's side, so the menu sits on the bar like its top part.
+            Rectangle {
+                visible: root.tiles
+                anchors { left: parent.left; right: parent.right }
+                height: parent.radius
+                y: Plasmoid.location === PlasmaCore.Types.TopEdge ? 0 : parent.height - height
+                color: parent.color
+            }
         }
         // Tiles: a bigger font for the list, the same one the bar uses.
         readonly property real big: Kirigami.Theme.defaultFont.pointSize
