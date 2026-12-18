@@ -208,6 +208,44 @@ PlasmoidItem {
             root.now = Date.now();
         }
     }
+    // The dictation button: runs the configured command and shows the tool's state, read from
+    // its state file — often while it is on, rarely while it is off.
+    readonly property string dictateCommand: Plasmoid.configuration.dictateCommand
+    readonly property string dictateStateFile: Plasmoid.configuration.dictateStateFile
+    property string dictateState: ""
+    property real dictateClickedAt: 0
+    readonly property bool dictateOn: dictateState !== "" || now - dictateClickedAt < 3000
+    function dictate() {
+        if (!dictateCommand) return;
+        dictateClickedAt = Date.now();
+        now = dictateClickedAt;
+        dictateRun.connectSource("setsid " + dictateCommand + " >/dev/null 2>&1 & true");
+        dictatePoll.restart();
+    }
+    P5Support.DataSource {
+        id: dictateRun
+        engine: "executable"
+        onNewData: (source, data) => disconnectSource(source)
+    }
+    P5Support.DataSource {
+        id: dictateRead
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            var s = String(data["stdout"]).trim();
+            root.dictateState = s === "nagrywa" ? "recording" : s === "czeka" ? "waiting" : s;
+        }
+    }
+    Timer {
+        id: dictatePoll
+        interval: root.dictateOn ? 250 : 2000
+        repeat: true
+        running: root.running && root.tiles && !!root.dictateCommand && !!root.dictateStateFile
+        onTriggered: {
+            if (root.dictateOn) root.now = Date.now();
+            dictateRead.connectSource("cat \"" + root.dictateStateFile + "\" 2>/dev/null; true # " + Date.now());
+        }
+    }
     // Opens the session's chat in the Claude desktop app; runs only on a click. open.py hands the
     // deep link straight to the running app (no second app instance to start). Without python3
     // the shell finds the session and uses xdg-open, which is slower. Terminal sessions have no
@@ -528,6 +566,34 @@ PlasmoidItem {
             visible: root.running
             clip: true
 
+            // Tiles: a dictation button first, when a command is set. A click on the panel is a
+            // Wayland event that an X11 dictation tool never sees, so it does not interrupt it.
+            MouseArea {
+                id: mic
+                visible: root.tiles && !!root.dictateCommand
+                Layout.fillHeight: true
+                Layout.preferredWidth: height - 12
+                hoverEnabled: true
+                onClicked: root.dictate()
+                readonly property bool rec: root.dictateState === "recording"
+                readonly property bool busy: !rec && root.dictateOn
+                Tile {
+                    roundLeft: true
+                    color: mic.rec ? "#5a2a24" : mic.busy ? root.pills.session.wait
+                        : mic.containsMouse ? root.pills.session.hover : root.pills.context.bg
+                }
+                Kirigami.Icon {
+                    anchors.centerIn: parent
+                    width: Kirigami.Units.iconSizes.smallMedium; height: width
+                    source: mic.rec ? "media-playback-stop-symbolic" : "audio-input-microphone-symbolic"
+                    color: mic.rec ? root.alert : mic.busy ? root.warn : root.pills.session.dim
+                    isMask: true
+                }
+                PlasmaComponents3.ToolTip {
+                    text: mic.rec ? T.tr("Dictating: click to finish") : mic.busy ? T.tr("Writing down…") : T.tr("Dictate a note")
+                }
+            }
+
             // Tiles: the island starts with two square buttons for the current session's folder,
             // one opening it in the file manager, the other a terminal there.
             RowLayout {
@@ -545,7 +611,7 @@ PlasmoidItem {
                         Layout.preferredWidth: height - 12
                         hoverEnabled: true
                         onClicked: root.openPlace(root.lead, modelData.act)
-                        Tile { roundLeft: tool.index === 0; color: tool.containsMouse ? root.pills.session.hover : root.pills.context.bg }
+                        Tile { roundLeft: tool.index === 0 && !mic.visible; color: tool.containsMouse ? root.pills.session.hover : root.pills.context.bg }
                         Kirigami.Icon {
                             anchors.centerIn: parent
                             width: Kirigami.Units.iconSizes.smallMedium; height: width

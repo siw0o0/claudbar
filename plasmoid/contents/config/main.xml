@@ -40,6 +40,16 @@
     <entry name="readAt" type="String">
       <default>{}</default>
     </entry>
+    <!-- Dictation button at the start of the tiles island: the command a click runs (empty: no button).
+         It should start dictation on the first click and stop it on the next. -->
+    <entry name="dictateCommand" type="String">
+      <default></default>
+    </entry>
+    <!-- A file the dictation tool keeps its state in: "recording", "waiting" or empty (also the
+         Polish nagrywa/czeka). The button turns red or amber while it is not empty. -->
+    <entry name="dictateStateFile" type="String">
+      <default></default>
+    </entry>
     <!-- Fixed width of the bar on the panel, in grid units: it does not change with its content. -->
     <entry name="width" type="Int">
       <default>44</default>

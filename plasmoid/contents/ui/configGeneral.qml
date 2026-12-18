@@ -13,6 +13,8 @@ KCM.SimpleKCM {
     property alias cfg_autoCompact: autoCompact.checked
     property alias cfg_showCost: showCost.checked
     property alias cfg_notify: notify.checked
+    property alias cfg_dictateCommand: dictateCommand.text
+    property alias cfg_dictateStateFile: dictateStateFile.text
 
     Kirigami.FormLayout {
         QQC2.SpinBox {
@@ -50,6 +52,17 @@ KCM.SimpleKCM {
         QQC2.CheckBox {
             id: tiles
             text: T.tr("Tiles: one graphite island of joined segments, with folder and terminal buttons")
+        }
+        QQC2.TextField {
+            id: dictateCommand
+            Kirigami.FormData.label: T.tr("Dictation")
+            enabled: tiles.checked
+            placeholderText: T.tr("Command run by the dictation button (empty: no button)")
+        }
+        QQC2.TextField {
+            id: dictateStateFile
+            enabled: tiles.checked && dictateCommand.text !== ""
+            placeholderText: T.tr("State file of the dictation tool")
         }
     }
 }
